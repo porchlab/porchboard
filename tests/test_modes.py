@@ -60,6 +60,17 @@ def test_fixture(page):
         expect(page.locator(".event")).to_have_count(0)
 
 
+def test_pending_navigation(page):
+    with serve(create_app(fictional=True)) as url:
+        page.goto(url)
+        page.get_by_text("Add event").wait_for()
+        page.evaluate(
+            "document.querySelector('#next').click(); window.blocked=document.querySelector('#create').disabled"
+        )
+        assert page.evaluate("window.blocked")
+        expect(page.locator("#create")).to_be_enabled()
+
+
 def test_sign_out_on_save(page):
     with serve(create_app(fictional=True)) as url:
         page.goto(url)

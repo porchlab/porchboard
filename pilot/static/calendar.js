@@ -66,6 +66,7 @@ function render() {
 
 async function load(date) {
   focus = date || today;
+  $('#create').disabled = true;
   const token = ++generation;
   status.textContent = 'Opening calendar…';
   try {
@@ -82,6 +83,7 @@ async function load(date) {
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
+    $('#create').disabled = false;
     $('main').hidden = false;
     status.textContent = '';
   } catch (error) {
