@@ -102,6 +102,11 @@ function renew(settings, requestedAt) {
 }
 
 async function load(date) {
+  if (locked) {
+    // Invalidate outstanding authorization probes before verifying a new cookie.
+    locked = false;
+    sessionVersion++;
+  }
   const requestedAt = Date.now();
   focus = date || today;
   $('#create').disabled = true;
