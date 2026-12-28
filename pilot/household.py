@@ -90,6 +90,12 @@ def install(app, directory, secure):
             return
         g.db = connect(path)
         g.sid = digest(request.cookies.get(cookie, ""))
+        if (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            and request.endpoint != "signin"
+        ):
+            # Serialize authorization and mutation against operator revocation.
+            g.db.execute("BEGIN IMMEDIATE")
         if request.endpoint != "signin":
             row = g.db.execute(
                 """SELECT role,expires FROM sessions JOIN access USING(label)

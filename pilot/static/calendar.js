@@ -5,8 +5,18 @@ const form = $('dialog form');
 
 export async function api(path, method = 'GET', body) {
   const session = sessionVersion;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    return await requestJSON(path, method, body, session, controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestJSON(path, method, body, session, signal) {
   const response = await fetch('/api/' + path, {
-    method, headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
+    method, signal, headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
@@ -103,13 +113,13 @@ async function load(date) {
   try {
     const settings = await api('settings');
     if (token !== generation) return;
-    activeZone = settings.timezone;
+    let zoneWarning = '';
     try {
-      today = new Date().toLocaleDateString('sv-SE', {timeZone:activeZone});
+      today = new Date().toLocaleDateString('sv-SE', {timeZone:settings.timezone});
     } catch {
       // Keep manager settings reachable even on devices with older time zone data.
       today = new Date().toISOString().slice(0,10);
-      $('#setupError').textContent = 'Time zone unavailable on this device. Choose another zone or update this browser.';
+      zoneWarning = 'Time zone unavailable on this device. Choose another zone or update this browser.';
     }
     focus = date || today;
     const [start, count] = range();
@@ -118,6 +128,8 @@ async function load(date) {
     ]);
     if (token !== generation) return;
     if (!renew(settings, requestedAt)) return;
+    activeZone = settings.timezone;
+    $('#zoneWarning').textContent = zoneWarning;
     members = people;
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
@@ -162,7 +174,7 @@ function clearCalendar(error) {
     focus = today = activeZone = undefined;
     $('#manage').open = false;
     for (const f of document.forms) f.reset();
-    for (const id of ['#role','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
+    for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
     $('#signin').hidden = error.status !== 401;
     dialog.close();
     form.reset();
@@ -212,6 +224,11 @@ form.onsubmit = async e => {
   }
 };
 
+// Serialize cookie changes in same-origin tabs. The version also invalidates
+// queued sign-ins when a peer signs out or a page leaves the document.
+const withSessionLock = action => navigator.locks
+  ? navigator.locks.request('porch-session', action) : action();
+
 $('#signin').onsubmit = async e => {
   e.preventDefault();
   const submit = $('#signin button');
@@ -220,10 +237,19 @@ $('#signin').onsubmit = async e => {
   const code = $('#signin').elements.code.value.trim();
   $('#signin').reset();
   try {
-    await api('session','POST',{code});
-    await load();
+    const version = sessionVersion;
+    await withSessionLock(async () => {
+      if (version !== sessionVersion) return;
+      await api('session','POST',{code});
+      if (version !== sessionVersion) {
+        await api('session','DELETE');
+        return;
+      }
+      await load();
+    });
   } catch (err) {
-    status.textContent = err.status === 401 ? 'Signed out. Check your access code.' : 'Sign-in unavailable.';
+    if (err.status === 401) status.textContent = 'Signed out. Check your access code.';
+    else lockCalendar(true);
   } finally {
     submit.disabled = false;
   }
@@ -233,7 +259,7 @@ $('#signout').onclick = async () => {
   sessionChannel?.postMessage('signed-out');
   $('#signin').hidden = true;
   try {
-    await api('session','DELETE');
+    await withSessionLock(() => api('session','DELETE'));
     sessionChannel?.postMessage('signed-out');
     $('#signin').hidden = false;
   } catch (err) {
