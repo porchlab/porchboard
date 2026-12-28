@@ -106,6 +106,8 @@ def install(app, directory, secure):
             request.method not in ("GET", "HEAD", "OPTIONS")
             and request.endpoint != "signin"
         ):
+            # Buffer the size-limited request before acquiring the only writer lock.
+            request.get_data(cache=True)
             # Serialize authorization and mutation against operator revocation.
             g.db.execute("BEGIN IMMEDIATE")
         if request.endpoint != "signin":

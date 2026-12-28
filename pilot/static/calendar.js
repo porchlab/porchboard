@@ -343,7 +343,15 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
 async function checkSession() {
   if (locked) {
     // A 401 returns to sign-in. Success alone must never uncover the calendar.
-    try { await api('settings'); } catch { /* Keep private data hidden. */ }
+    const version = sessionVersion;
+    const requestedAt = Date.now();
+    try {
+      const settings = await api('settings');
+      if (version !== sessionVersion || !locked || settings.fictional) return;
+      expiresAt = requestedAt + settings.remaining * 1000;
+      clearTimeout(expiryTimer);
+      expiryTimer = setTimeout(() => clearCalendar({status:401}), Math.max(0,expiresAt - Date.now()));
+    } catch { /* Keep private data hidden. */ }
     return;
   }
   if (!$('main').hidden && !$('#account').hidden) {
