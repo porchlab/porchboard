@@ -4,12 +4,13 @@ const dialog = $('dialog');
 const form = $('dialog form');
 
 export async function api(path, method = 'GET', body) {
+  const session = sessionVersion;
   const response = await fetch('/api/' + path, {
     method, headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
-    clearCalendar(error);
+    if (session === sessionVersion) clearCalendar(error);
     throw error;
   }
   const value = await response.json();
@@ -68,12 +69,13 @@ function render() {
   }
 }
 
-let expiryTimer, validUntil, zoneEdited = false;
+let expiryTimer, validUntil, expiresAt, zoneEdited = false, sessionVersion = 0;
 $('#zone').elements.timezone.oninput = () => { zoneEdited = $('#zone').elements.timezone.value !== activeZone; };
 function renew(settings, requestedAt) {
   if (settings.fictional) return true;
   clearTimeout(expiryTimer);
-  validUntil = requestedAt + Math.min(120000, settings.remaining * 1000);
+  expiresAt = requestedAt + settings.remaining * 1000;
+  validUntil = Math.min(requestedAt + 120000, expiresAt);
   const expire = lockCalendar;
   if (validUntil <= Date.now()) {
     expire();
@@ -131,7 +133,10 @@ async function load(date, verifying = false) {
 }
 
 function lockCalendar() {
+  const remaining = expiresAt - Date.now();
+  if (remaining <= 0) return clearCalendar({status:401});
   clearCalendar({});
+  expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
   status.textContent = 'Session unverified. Private calendar hidden. ';
   status.append(button('Verify session', () => load(undefined, true)), button('Sign out', $('#signout').onclick));
 }
@@ -141,6 +146,7 @@ sessionChannel?.addEventListener('message', () => clearCalendar({status:401}));
 
 function clearCalendar(error) {
     generation++;
+    sessionVersion++;
     clearTimeout(expiryTimer);
     zoneEdited = false;
     $('main').hidden = true;
@@ -199,6 +205,9 @@ form.onsubmit = async e => {
 
 $('#signin').onsubmit = async e => {
   e.preventDefault();
+  const submit = $('#signin button');
+  if (submit.disabled) return;
+  submit.disabled = true;
   const code = $('#signin').elements.code.value.trim();
   $('#signin').reset();
   try {
@@ -206,6 +215,8 @@ $('#signin').onsubmit = async e => {
     await load();
   } catch (err) {
     status.textContent = err.status === 401 ? 'Signed out. Check your access code.' : 'Sign-in unavailable.';
+  } finally {
+    submit.disabled = false;
   }
 };
 $('#signout').onclick = async () => {
@@ -232,11 +243,11 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
     $('#setupError').textContent = '';
     try {
       if (id === 'zone') new Intl.DateTimeFormat('en', {timeZone: target.elements.timezone.value});
-      const token = generation;
+      const token = sessionVersion;
       const values = Object.fromEntries(new FormData(target));
       for (const input of target.querySelectorAll('input')) input.disabled = true;
       await api(path,method,values);
-      if (token !== generation) return;
+      if (token !== sessionVersion) return;
       if (id === 'member') target.reset();
       else zoneEdited = false;
       await load(focus);

@@ -88,6 +88,22 @@ def test_https(tmp_path):
     db.close()
 
 
+def test_expired_session(page, tmp_path):
+    app = create_app(directory=tmp_path)
+    db = household.connect(app.config["DATABASE"])
+    with serve(app) as url:
+        page.clock.install()
+        page.goto(url)
+        page.get_by_label("Household access code").fill(
+            household.invite(db, "temp", "manager")
+        )
+        page.get_by_text("Sign in", exact=True).click()
+        page.get_by_text("Sign out", exact=True).wait_for()
+        page.clock.fast_forward(8 * 86400000)
+        expect(page.locator("#signin")).to_be_visible()
+    db.close()
+
+
 def test_sign_in(page, tmp_path):
     app = create_app(directory=tmp_path)
     db = household.connect(app.config["DATABASE"])
