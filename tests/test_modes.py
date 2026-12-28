@@ -60,6 +60,18 @@ def test_fixture(page):
         expect(page.locator(".event")).to_have_count(0)
 
 
+def test_sign_out_on_save(page):
+    with serve(create_app(fictional=True)) as url:
+        page.goto(url)
+        page.get_by_text("Add event").click()
+        page.get_by_label("Event title").fill("Sample")
+        page.route("**/api/events", lambda r: r.fulfill(status=401))
+        page.get_by_text("Save", exact=True).click()
+        page.get_by_text("Signed out", exact=False).wait_for()
+        expect(page.locator("dialog")).not_to_be_visible()
+        expect(page.locator(".event")).to_have_count(0)
+
+
 def test_normal_and_offline(page):
     app = create_app()
     assert app.test_client().get("/api/events").status_code == 401
@@ -76,6 +88,15 @@ def test_normal_and_offline(page):
 def test_fixture_ranges():
     client = create_app(fictional=True).test_client()
     assert client.get("/api/events").status_code == 400
+    assert (
+        client.post(
+            "/api/events",
+            json=dict(
+                title="Short", start="2000-02-10T22:00", end="2000-02-10T22:00:10"
+            ),
+        ).status_code
+        == 400
+    )
     assert client.get("/api/events?start=2020-01-01&end=2021-01-01").status_code == 400
     assert (
         client.post(

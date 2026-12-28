@@ -7,6 +7,7 @@ export async function api(path, method = 'GET', body) {
   const response = await fetch('/api/' + path, {
     method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
   });
+  if (response.status === 401) throw Object.assign(new Error('Signed out'), {status:401});
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   return value;
@@ -64,6 +65,7 @@ function render() {
 }
 
 async function load(date) {
+  focus = date || today;
   const token = ++generation;
   status.textContent = 'Opening calendar…';
   try {
@@ -84,6 +86,12 @@ async function load(date) {
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
+    clearCalendar(error);
+  }
+}
+
+function clearCalendar(error) {
+    generation++;
     $('main').hidden = true;
     dialog.close();
     form.reset();
@@ -92,7 +100,6 @@ async function load(date) {
     $('#members').replaceChildren();
     $('#source').textContent = '';
     status.textContent = error.status === 401 ? 'Signed out' : 'Household server unavailable. Reload to retry.';
-  }
 }
 
 function move(n) {
@@ -125,7 +132,8 @@ form.onsubmit = async e => {
     await api('events', 'POST', draft);
     dialog.close();
     await load(draft.start.slice(0,10));
-  } catch {
+  } catch (error) {
+    if (error.status === 401) return clearCalendar(error);
     $('form p').textContent = 'Could not save. Check the times and connection.';
   } finally {
     saving = false;

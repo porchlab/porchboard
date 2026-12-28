@@ -89,7 +89,12 @@ def install_fixture(app):
         try:
             title = data["title"].strip()
             start, end = [datetime.fromisoformat(data[k]) for k in ("start", "end")]
-            if not title or start.tzinfo or end.tzinfo or end <= start:
+            if (
+                not title
+                or len(title) > 180
+                or end <= start
+                or any(t.tzinfo or t.second or t.microsecond for t in (start, end))
+            ):
                 abort(400)
         except (ValueError, TypeError, AttributeError, KeyError):
             abort(400)
