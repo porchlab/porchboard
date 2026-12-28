@@ -343,7 +343,9 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
 async function checkSession() {
   if (locked) {
     // A 401 returns to sign-in. Success alone must never uncover the calendar.
-    const version = sessionVersion;
+    // A locked view has no active edits. Only its newest probe may update it,
+    // including the 401 handler inside api().
+    const version = ++sessionVersion;
     const requestedAt = Date.now();
     try {
       const settings = await api('settings');
