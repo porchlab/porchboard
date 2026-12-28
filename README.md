@@ -101,7 +101,7 @@ and may edit where enabled. Only an operator grants access. Never enter Apple
 credentials in the sign-in form.
 
 Sessions expire after seven days and are checked on API access, window focus
-and at 30-second intervals. Sign out on shared devices. The local HTTP command
+and at 30-second intervals. Without successful verification, the browser clears private data after at most two minutes of active use. Sign out on shared devices. The local HTTP command
 is for loopback development only. For a private HTTPS reverse proxy, start with
 `uv run --locked python -m pilot --secure` to require Secure, host-only cookies.
 Never expose the HTTP listener directly.

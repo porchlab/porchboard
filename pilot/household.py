@@ -92,13 +92,14 @@ def install(app, directory, secure):
         g.sid = digest(request.cookies.get(cookie, ""))
         if request.endpoint != "signin":
             row = g.db.execute(
-                """SELECT role FROM sessions JOIN access USING(label)
+                """SELECT role,expires FROM sessions JOIN access USING(label)
                                WHERE sessions.digest=? AND expires>?""",
                 (g.sid, time.time()),
             ).fetchone()
             if not row:
                 abort(401)
             g.role = row["role"]
+            g.expires = row["expires"]
         if (
             request.method not in ("GET", "HEAD")
             and request.headers.get("X-PorchBoard") != "1"
@@ -166,6 +167,7 @@ def install(app, directory, secure):
         return dict(
             timezone=g.db.execute("SELECT timezone FROM settings").fetchone()[0],
             role=g.role,
+            remaining=max(0, g.expires - time.time()),
         )
 
     @app.route("/api/members", methods=["GET", "POST"])

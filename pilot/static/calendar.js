@@ -68,7 +68,23 @@ function render() {
   }
 }
 
+let expiryTimer, validUntil, zoneEdited = false;
+$('#zone').elements.timezone.oninput = () => { zoneEdited = $('#zone').elements.timezone.value !== activeZone; };
+function renew(settings, requestedAt) {
+  if (settings.fictional) return true;
+  clearTimeout(expiryTimer);
+  validUntil = requestedAt + Math.min(120000, settings.remaining * 1000);
+  const expire = () => clearCalendar({status:401});
+  if (validUntil <= Date.now()) {
+    expire();
+    return false;
+  }
+  expiryTimer = setTimeout(expire, validUntil - Date.now());
+  return true;
+}
+
 async function load(date) {
+  const requestedAt = Date.now();
   focus = date || today;
   $('#create').disabled = true;
   const token = ++generation;
@@ -90,6 +106,7 @@ async function load(date) {
       api('members'), api('events?start='+start+'&end='+add(start, count))
     ]);
     if (token !== generation) return;
+    if (!renew(settings, requestedAt)) return;
     members = people;
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
@@ -98,8 +115,10 @@ async function load(date) {
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
     $('#role').textContent = settings.role || '';
-    if (!$('#manage').open) $('#zone').elements.timezone.value = settings.timezone;
-    $('#setup').textContent = settings.fictional ? '' : 'No calendars shared yet. Ask a manager to connect a calendar.';
+    if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
+    $('#setup').textContent = settings.fictional ? '' : settings.role === 'manager'
+      ? 'No calendars shared yet. Open Household settings to choose the time zone and add members. Calendar connections are coming soon.'
+      : 'No calendars shared yet. Ask a manager to set up your household.';
     $('#create').hidden = !settings.fictional;
     $('#create').disabled = false;
     $('main').hidden = false;
@@ -112,6 +131,8 @@ async function load(date) {
 
 function clearCalendar(error) {
     generation++;
+    clearTimeout(expiryTimer);
+    zoneEdited = false;
     $('main').hidden = true;
     focus = today = activeZone = undefined;
     $('#manage').open = false;
@@ -201,6 +222,7 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
       await api(path,method,Object.fromEntries(new FormData(target)));
       if (token !== generation) return;
       if (id === 'member') target.reset();
+      else zoneEdited = false;
       await load(focus);
     } catch (err) {
       if (err.status !== 401) $('#setupError').textContent = 'Could not update settings. Check the values and access.';
@@ -210,9 +232,12 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
 async function checkSession() {
   if (!$('main').hidden && !$('#account').hidden) {
     const token = generation;
+    const requestedAt = Date.now();
+    if (requestedAt >= validUntil) return clearCalendar({status:401});
     try {
       const [settings, people] = await Promise.all([api('settings'), api('members')]);
       if (token !== generation) return;
+      if (!renew(settings, requestedAt)) return;
       if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
@@ -220,5 +245,6 @@ async function checkSession() {
 }
 window.addEventListener('pageshow', checkSession);
 window.addEventListener('focus', checkSession);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
 setInterval(checkSession, 30000);
 load();
