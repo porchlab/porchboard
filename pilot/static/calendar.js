@@ -138,6 +138,7 @@ async function load(date) {
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
     $('#role').textContent = settings.role || '';
+    if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
     if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
     $('#setup').textContent = settings.fictional ? '' : settings.role === 'manager'
       ? 'No calendars shared yet. Open Household settings to choose the time zone and add members. Calendar connections are coming soon.'
@@ -236,7 +237,7 @@ form.onsubmit = async e => {
   }
 };
 
-// Serialize cookie changes in same-origin tabs. The version also invalidates
+// Serialize sign-in attempts in same-origin tabs. The version also invalidates
 // queued sign-ins when a peer signs out or a page leaves the document.
 const withSessionLock = action => navigator.locks
   ? navigator.locks.request('porch-session', action) : action();
@@ -257,8 +258,8 @@ $('#signin').onsubmit = async e => {
         await api('session','DELETE');
         return;
       }
-      await load();
     });
+    if (version === sessionVersion) await load();
   } catch (err) {
     if (err.status === 401) status.textContent = 'Signed out. Check your access code.';
     else lockCalendar(true);
@@ -271,7 +272,10 @@ $('#signout').onclick = async () => {
   sessionChannel?.postMessage('pending');
   let state = 'done';
   try {
-    await withSessionLock(() => api('session','DELETE'));
+    // Start keepalive immediately, even when another tab is signing in.
+    // A superseded POST also removes its own session before releasing the lock.
+    await api('session','DELETE');
+    await withSessionLock(() => undefined);
   } catch (err) {
     if (err.status !== 401) state = 'failed';
   }

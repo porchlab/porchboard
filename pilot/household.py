@@ -42,13 +42,21 @@ def provision(directory=None):
     path.touch(mode=0o600, exist_ok=True)
     db = connect(path)
     try:
+        db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version > len(MIGRATIONS):
             raise RuntimeError("Database is newer than this service")
         for number, sql in enumerate(MIGRATIONS[version:], version + 1):
-            db.executescript(
-                f"BEGIN IMMEDIATE;{sql} PRAGMA user_version={number}; COMMIT;"
-            )
+            statement = ""
+            for line in sql.splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise RuntimeError("Incomplete migration")
+            db.execute(f"PRAGMA user_version={number}")
+        db.commit()
     finally:
         db.close()
     return path

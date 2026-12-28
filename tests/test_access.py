@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 from conftest import serve
 from playwright.sync_api import expect
 
@@ -24,6 +26,15 @@ def denied(client):
     for url in ("members", "settings", "events", "connection"):
         assert client.get("/api/" + url).status_code == 401
         assert client.post("/api/" + url, json={}).status_code == 401
+
+
+def test_concurrent_setup(tmp_path):
+    with ThreadPoolExecutor(4) as pool:
+        paths = list(pool.map(household.provision, [tmp_path] * 4))
+    db = household.connect(paths[0])
+    assert db.execute("PRAGMA user_version").fetchone()[0] == len(household.MIGRATIONS)
+    assert db.execute("SELECT count(*) FROM settings").fetchone()[0] == 1
+    db.close()
 
 
 def test_retried_member(tmp_path):
