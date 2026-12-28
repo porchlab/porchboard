@@ -149,14 +149,17 @@ async function load(date) {
       api('members'), api('events?start='+start+'&end='+add(start, count))
     ]);
     if (token !== generation) return;
-    if (verifyAfterLoad && !settings.fictional) {
+    // Drain focus changes before rendering. Coalesce bursts and fail closed
+    // if foreground verification cannot settle within the request budget.
+    const verificationDeadline = Date.now() + 30000;
+    while (verifyAfterLoad && !settings.fictional) {
+      if (Date.now() >= verificationDeadline) return lockCalendar(true);
       verifyAfterLoad = false;
       const started = Date.now();
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
       if (current.timezone !== settings.timezone || current.role !== settings.role) {
-        lockCalendar();
-        return;
+        return load(focus);
       }
     }
     locked = false;
@@ -185,10 +188,7 @@ async function load(date) {
   } finally {
     if (token === generation) {
       loading = false;
-      if (verifyAfterLoad) {
-        verifyAfterLoad = false;
-        void checkSession();
-      }
+      verifyAfterLoad = false;
     }
   }
 }
@@ -413,5 +413,5 @@ window.addEventListener('pagehide', () => clearCalendar({}));
 window.addEventListener('pageshow', e => { if (e.persisted) load(); });
 window.addEventListener('focus', checkSession);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
-setInterval(checkSession, 30000);
+setInterval(() => { if (!loading) void checkSession(); }, 30000);
 load();
