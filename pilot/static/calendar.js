@@ -1,15 +1,44 @@
 const $ = s => document.querySelector(s);
 const status = $('#status');
 const dialog = $('dialog');
-const form = $('form');
+const form = $('dialog form');
 
+// Order successful reads. A conflicting rejection requires fresh authorization.
+let requestOrder = 0, lastVerified = 0;
 export async function api(path, method = 'GET', body) {
+  const session = sessionVersion;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    return await requestJSON(path, method, body, session, controller.signal, ++requestOrder);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestJSON(path, method, body, session, signal, order) {
   const response = await fetch('/api/' + path, {
-    method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+    method, signal, keepalive: path === 'session' && method === 'DELETE', headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
   });
-  if (response.status === 401) throw Object.assign(new Error('Signed out'), {status:401});
+  if (response.status === 401) {
+    const error = Object.assign(new Error('Signed out'), {status:401});
+    if (session === sessionVersion && path !== 'session') {
+      if (order < lastVerified) {
+        lockCalendar();
+        if (locked) {
+          status.prepend('Access changed. The request failed. ');
+          void checkSession();
+        }
+      } else clearCalendar(error);
+    }
+    throw error;
+  }
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
+  if (session === sessionVersion && path === 'settings' && method === 'GET') {
+    lastVerified = Math.max(lastVerified, order);
+    value.order = order;
+  }
   return value;
 }
 
@@ -26,7 +55,7 @@ export function button(label, action, style = '') {
 const day = iso => new Date(iso + 'T00:00:00Z');
 const add = (iso, n) => new Date(+day(iso) + 86400000*n).toISOString().slice(0,10);
 const format = (iso, options) => day(iso).toLocaleDateString('en-US', {timeZone:'UTC', ...options});
-let focus, today, members, events, generation = 0;
+let activeZone, focus, today, members, events, generation = 0;
 const view = $('#view');
 if (innerWidth >= 760) view.value = 'Month';
 
@@ -42,7 +71,13 @@ function render() {
   days.className = view.value === 'Agenda' ? '' : 'grid';
   days.replaceChildren();
   $('h1').textContent = format(focus, {month:'long', year:'numeric'});
-  $('#members').textContent = members.map(m => m.name).join(' · ');
+  $('#members').replaceChildren(...members.map(member => {
+    const label = document.createElement('span');
+    const swatch = document.createElement('i');
+    swatch.style.backgroundColor = member.color;
+    label.append(swatch, member.name);
+    return label;
+  }));
   for (let i=0; i<count; i++) {
     const date = add(start, i);
     const rows = events.filter(e => e.start < add(date, 1) && e.end > date+'T00:00');
@@ -64,7 +99,34 @@ function render() {
   }
 }
 
+let expiryTimer, validUntil, expiresAt, zoneEdited = false, sessionVersion = 0, locked = false;
+$('#zone').elements.timezone.oninput = () => { zoneEdited = $('#zone').elements.timezone.value !== activeZone; };
+function renew(settings, requestedAt) {
+  if (settings.fictional) return true;
+  clearTimeout(expiryTimer);
+  expiresAt = requestedAt + settings.remaining * 1000;
+  validUntil = Math.min(requestedAt + 120000, expiresAt);
+  const expire = lockCalendar;
+  if (validUntil <= Date.now()) {
+    expire();
+    return false;
+  }
+  expiryTimer = setTimeout(expire, validUntil - Date.now());
+  return true;
+}
+
+let loading = false, verifyAfterLoad = false;
 async function load(date) {
+  loading = true;
+  if (locked) {
+    // Neither old authorization probes nor the old deadline apply to a replacement cookie.
+    locked = false;
+    sessionVersion++;
+    clearTimeout(expiryTimer);
+    // Keep the known expiry as a fallback if verification cannot reach the server.
+    validUntil = undefined;
+  }
+  const requestedAt = Date.now();
   focus = date || today;
   $('#create').disabled = true;
   const token = ++generation;
@@ -72,29 +134,106 @@ async function load(date) {
   try {
     const settings = await api('settings');
     if (token !== generation) return;
-    today = new Date().toLocaleDateString('sv-SE', {timeZone:settings.timezone});
+    if (!renew(settings, requestedAt)) return;
+    let zoneWarning = '';
+    try {
+      today = new Date().toLocaleDateString('sv-SE', {timeZone:settings.timezone});
+    } catch {
+      // Keep manager settings reachable even on devices with older time zone data.
+      today = new Date().toISOString().slice(0,10);
+      zoneWarning = 'Time zone unavailable on this device. Choose another zone or update this browser.';
+    }
     focus = date || today;
     const [start, count] = range();
     const [people, schedule] = await Promise.all([
       api('members'), api('events?start='+start+'&end='+add(start, count))
     ]);
     if (token !== generation) return;
+    // Drain focus changes before rendering. Coalesce bursts and fail closed
+    // if foreground verification cannot settle within the request budget.
+    const verificationDeadline = Date.now() + 30000;
+    while (verifyAfterLoad && !settings.fictional) {
+      if (Date.now() >= verificationDeadline) return lockCalendar(true);
+      verifyAfterLoad = false;
+      const started = Date.now();
+      const current = await api('settings');
+      if (token !== generation || !renew(current, started)) return;
+      if (current.timezone !== settings.timezone || current.role !== settings.role) {
+        return load(date);
+      }
+    }
+    locked = false;
+    activeZone = settings.timezone;
+    $('#zoneWarning').textContent = zoneWarning;
     members = people;
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
+    $('#signin').hidden = true;
+    $('#account').hidden = !!settings.fictional;
+    $('#manage').hidden = settings.role !== 'manager';
+    $('#role').textContent = settings.role || '';
+    if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
+    if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
+    $('#setup').textContent = settings.fictional ? '' : settings.role === 'manager'
+      ? 'No calendars shared yet. Open Household settings to choose the time zone and add members. Calendar connections are coming soon.'
+      : 'No calendars shared yet. Ask a manager to set up your household.';
+    $('#create').hidden = !settings.fictional;
     $('#create').disabled = false;
     $('main').hidden = false;
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
-    clearCalendar(error);
+    lockCalendar(true);
+  } finally {
+    if (token === generation) {
+      loading = false;
+      verifyAfterLoad = false;
+    }
   }
 }
 
+function lockCalendar(unavailable = false) {
+  const remaining = expiresAt - Date.now();
+  if (remaining <= 0) return clearCalendar({status:401});
+  clearCalendar({});
+  locked = true;
+  if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
+  status.textContent = (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
+  status.append(button('Verify session', () => load()), button('Sign out', $('#signout').onclick));
+}
+
+const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('porch-session') : null;
+function showSignout(state) {
+  clearCalendar({status: state === 'done' ? 401 : 0});
+  if (state === 'pending') {
+    status.textContent = 'Signing out… ';
+    status.append(button('Retry sign-out', $('#signout').onclick));
+  } else if (state === 'failed') {
+    status.textContent = 'Server sign-out failed. Clear site cookies on this device or retry.';
+    status.append(button('Retry', $('#signout').onclick));
+  }
+}
+sessionChannel?.addEventListener('message', e => showSignout(e.data));
+let memberSubmission;
+
 function clearCalendar(error) {
     generation++;
+    loading = verifyAfterLoad = false;
+    sessionVersion++;
+    locked = false;
+    if (error.status === 401) {
+      memberSubmission = undefined;
+      expiresAt = undefined;
+    }
+    clearTimeout(expiryTimer);
+    zoneEdited = false;
     $('main').hidden = true;
+    focus = today = activeZone = undefined;
+    $('#manage').open = false;
+    for (const f of document.forms) f.reset();
+    for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
+    $('#signin').hidden = error.status !== 401;
     dialog.close();
     form.reset();
     events = members = [];
@@ -118,7 +257,7 @@ $('#create').onclick = () => {
   form.reset();
   form.elements.start.value = focus+'T09:00';
   form.elements.end.value = focus+'T10:00';
-  $('form p').textContent = '';
+  $('dialog form p').textContent = '';
   dialog.showModal();
 };
 $('#cancel').onclick = () => dialog.close();
@@ -135,11 +274,144 @@ form.onsubmit = async e => {
     dialog.close();
     await load(draft.start.slice(0,10));
   } catch (error) {
-    if (error.status === 401) return clearCalendar(error);
-    $('form p').textContent = 'Could not save. Check the times and connection.';
+    if (error.status === 401) return;
+    $('dialog form p').textContent = 'Could not save. Check the times and connection.';
   } finally {
     saving = false;
     for (const field of form.elements) field.disabled = false;
   }
 };
+
+// Serialize sign-in attempts in same-origin tabs. The version also invalidates
+// queued sign-ins when a peer signs out or a page leaves the document.
+const withSessionLock = action => navigator.locks
+  ? navigator.locks.request('porch-session', action) : action();
+
+$('#signin').onsubmit = async e => {
+  e.preventDefault();
+  const submit = $('#signin button');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  const code = $('#signin').elements.code.value.trim();
+  $('#signin').reset();
+  const version = sessionVersion;
+  try {
+    await withSessionLock(async () => {
+      if (version !== sessionVersion) return;
+      await api('session','POST',{code});
+      if (version !== sessionVersion) {
+        await api('session','DELETE').catch(error => { if (error.status !== 401) throw error; });
+        return;
+      }
+    });
+    if (version === sessionVersion) await load();
+  } catch (err) {
+    if (version !== sessionVersion) return;
+    if (err.status !== 401) return lockCalendar(true);
+    // A different tab may have obtained a valid cookie since this form opened.
+    try {
+      const requestedAt = Date.now();
+      const settings = await api('settings');
+      if (version !== sessionVersion) return;
+      expiresAt = requestedAt + settings.remaining * 1000;
+      lockCalendar();
+      if (!locked) return;
+      status.prepend('Code rejected. Another session is active in this browser. ');
+    } catch (check) {
+      if (version === sessionVersion) lockCalendar(true);
+      else if (check.status === 401 && !$('#signin').hidden) status.textContent = 'Check your access code.';
+    }
+  } finally {
+    submit.disabled = false;
+  }
+};
+$('#signout').onclick = async () => {
+  showSignout('pending');
+  sessionChannel?.postMessage('pending');
+  let state = 'done';
+  try {
+    // Start keepalive immediately, even when another tab is signing in.
+    // Confirm the final cookie under the lock even if the old one was revoked.
+    const immediate = api('session','DELETE').catch(() => {});
+    await withSessionLock(async () => {
+      await immediate;
+      await api('session','DELETE');
+    });
+  } catch (err) {
+    if (err.status !== 401) state = 'failed';
+  }
+  showSignout(state);
+  sessionChannel?.postMessage(state);
+};
+for (const [id,path,method] of [['zone','settings','PUT'],['member','members','POST']]) {
+  const target = $('#'+id);
+  target.onsubmit = async e => {
+    e.preventDefault();
+    const submit = target.querySelector('button');
+    if (submit.disabled) return;
+    submit.disabled = true;
+    $('#setupError').textContent = '';
+    const token = sessionVersion;
+    try {
+      if (id === 'zone') new Intl.DateTimeFormat('en', {timeZone: target.elements.timezone.value});
+      const values = Object.fromEntries(new FormData(target));
+      if (id === 'member') {
+        memberSubmission ??= crypto.randomUUID();
+        values.submission = memberSubmission;
+      }
+      for (const input of target.querySelectorAll('input')) input.disabled = true;
+      await api(path,method,values);
+      if (token !== sessionVersion) return;
+      if (id === 'member') { target.reset(); memberSubmission = undefined; }
+      else zoneEdited = false;
+      await load(focus);
+    } catch (err) {
+      if (token !== sessionVersion) return;
+      if (err.status === 409 && id === 'member') {
+        memberSubmission = undefined;
+        $('#setupError').textContent = 'The previous member was already added. Review the list before adding another.';
+        await load(focus);
+      } else if (err.status !== 401) $('#setupError').textContent = 'Could not update settings. Check the values and access.';
+    } finally {
+      for (const field of target.elements) field.disabled = false;
+    }
+  };
+}
+async function checkSession() {
+  if (loading) {
+    if (!$('main').hidden && !$('#account').hidden && Date.now() >= validUntil) return lockCalendar();
+    verifyAfterLoad = true;
+    return;
+  }
+  if (locked) {
+    // A 401 returns to sign-in. Success alone must never uncover the calendar.
+    const version = sessionVersion;
+    const requestedAt = Date.now();
+    try {
+      const settings = await api('settings');
+      if (version !== sessionVersion || !locked || settings.fictional || settings.order < lastVerified) return;
+      expiresAt = requestedAt + settings.remaining * 1000;
+      clearTimeout(expiryTimer);
+      expiryTimer = setTimeout(() => clearCalendar({status:401}), Math.max(0,expiresAt - Date.now()));
+    } catch { /* Keep private data hidden. */ }
+    return;
+  }
+  if (!$('main').hidden && !$('#account').hidden) {
+    const token = generation;
+    const requestedAt = Date.now();
+    if (requestedAt >= validUntil) return lockCalendar();
+    try {
+      const [settings, people] = await Promise.all([api('settings'), api('members')]);
+      if (token !== generation || settings.order < lastVerified) return;
+      if (!renew(settings, requestedAt)) return;
+      if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
+          JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
+    } catch { /* api clears an invalid session */ }
+  }
+}
+window.addEventListener('pagehide', () => clearCalendar({}));
+window.addEventListener('pageshow', e => { if (e.persisted) load(); });
+window.addEventListener('focus', checkSession);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
+setInterval(checkSession, 30000);
 load();

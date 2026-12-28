@@ -74,3 +74,35 @@ uv run --locked python -m pytest -q
 uv run --locked ruff check pilot tests
 uv run --locked ruff format --check pilot tests
 ```
+
+### Household access
+
+Run the pilot on a trusted machine. One private data directory represents one
+household. Use an absolute path outside Git with mode 700, owned by the service
+account. Set `PORCH_DATA` consistently for the server and all operator commands.
+The default is `~/.local/share/porchboard`. Startup and the commands below
+initialize an empty household in UTC and run pending SQLite migrations in order.
+Stop the app and back up the directory before upgrading.
+
+```sh
+uv run --locked python -m pilot invite first manager
+uv run --locked python -m pilot invite second member
+uv run --locked python -m pilot
+# To revoke all sessions and the code for one label
+uv run --locked python -m pilot revoke second
+```
+
+Use unique labels. Deliver each printed random code privately and store it like
+a password. It is reusable across devices until revoked. Revoke and issue a
+fresh code if lost. There is no public registration. A manager can set the
+household IANA time zone, add display members and manage calendar connections.
+Adding a name and color grants no access. Both roles can see shared schedules
+and may edit where enabled. Only an operator grants access. Never enter Apple
+credentials in the sign-in form.
+
+Sessions expire after seven days and are checked on API access, window focus
+and at 30-second intervals. Without successful verification, the browser clears private data after at most two minutes of active use. Sign out on shared devices. The local HTTP command
+is for loopback development only. For a private HTTPS reverse proxy, start with
+`uv run --locked python -m pilot --secure` to require Secure, host-only cookies.
+Never expose the HTTP listener directly.
+Device navigation and filters stay in browser memory.

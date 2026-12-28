@@ -29,7 +29,8 @@ def browser():
 
 @pytest.fixture
 def page(browser):
-    page = browser.new_page()
+    context = browser.new_context()
+    page = context.new_page()
     page.set_default_timeout(3000)
     yield page
-    page.close()
+    context.close()

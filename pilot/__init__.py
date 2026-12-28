@@ -5,6 +5,8 @@ from datetime import UTC, date, datetime
 from flask import Flask, abort, request
 from werkzeug.exceptions import HTTPException
 
+from . import household
+
 
 def interval():
     try:
@@ -16,7 +18,7 @@ def interval():
     abort(400)
 
 
-def create_app(*, fictional=False):
+def create_app(*, fictional=False, directory=None, secure=False):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 32768
 
@@ -43,11 +45,7 @@ def create_app(*, fictional=False):
     if fictional:
         install_fixture(app)
     else:
-
-        @app.before_request
-        def signed_out():
-            if request.path.startswith("/api/"):
-                abort(401)
+        household.install(app, directory, secure)
 
     return app
 
