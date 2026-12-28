@@ -169,6 +169,9 @@ def test_sign_in(page, tmp_path):
         peer.clock.install()
         peer.goto(url)
         expect(peer.locator("#members")).to_contain_text("Private example")
+        expect(peer.locator("#members i").last).to_have_css(
+            "background-color", "rgb(18, 52, 86)"
+        )
         assert len(other.get("/api/members").json) == 2
         peer.clock.fast_forward(121000)
         expect(peer.get_by_text("Session unverified", exact=False)).to_be_visible()

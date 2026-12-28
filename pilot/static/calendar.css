@@ -29,5 +29,6 @@ section.today { background:var(--soft) }
 [hidden] { display:none !important }
 #signin,#manage form { max-width:26rem; padding:1rem 0 }
 summary { cursor:pointer; padding:.7rem 0; font-weight:600 }
+#members i { display:inline-block; width:.85em; height:.85em; border-radius:50%; margin-right:.35rem; border:1px solid var(--line) }
 #role { margin-left:1rem }
 input[type=color] { width:6rem; padding:.25rem }

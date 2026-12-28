@@ -10,7 +10,10 @@ export async function api(path, method = 'GET', body) {
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
-    if (session === sessionVersion) clearCalendar(error);
+    if (session === sessionVersion) {
+      clearCalendar(error);
+      if (!(path === 'session' && method === 'POST')) sessionChannel?.postMessage('signed-out');
+    }
     throw error;
   }
   const value = await response.json();
@@ -47,7 +50,13 @@ function render() {
   days.className = view.value === 'Agenda' ? '' : 'grid';
   days.replaceChildren();
   $('h1').textContent = format(focus, {month:'long', year:'numeric'});
-  $('#members').textContent = members.map(m => m.name).join(' · ');
+  $('#members').replaceChildren(...members.map(member => {
+    const label = document.createElement('span');
+    const swatch = document.createElement('i');
+    swatch.style.backgroundColor = member.color;
+    label.append(swatch, member.name);
+    return label;
+  }));
   for (let i=0; i<count; i++) {
     const date = add(start, i);
     const rows = events.filter(e => e.start < add(date, 1) && e.end > date+'T00:00');
@@ -221,6 +230,7 @@ $('#signin').onsubmit = async e => {
 };
 $('#signout').onclick = async () => {
   clearCalendar({status:401});
+  sessionChannel?.postMessage('signed-out');
   $('#signin').hidden = true;
   try {
     await api('session','DELETE');
