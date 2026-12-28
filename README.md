@@ -1,5 +1,7 @@
 # PorchBoard
 
+**[Try the live demo](https://board-demo.porchlab.app/)** · [Preview a wall display](https://board-demo.porchlab.app/#preview)
+
 PorchBoard is a touch-friendly household calendar for a shared wall display. It puts the week’s appointments, today’s tasks and dinner plans in one place. The built-in display preview lets you compare screen sizes and orientations in a browser before choosing hardware.
 
 This repository contains the **interactive browser demo**. It opens on a fictional household, with sample events around today and a simulated forecast. No account, calendar connection or API key is required.
@@ -29,7 +31,7 @@ The self-contained page in `demo/` includes the interface, icons, styles and sam
 
 Edits stay in the current tab’s session storage and survive a refresh when storage is available. With storage disabled, edits last until reload. **Settings → Reset demo** restores the sample household. Use fictional details while exploring. The demo has no shared database, cross-device synchronization, live calendar access or real weather requests.
 
-Compose serves the page through Nginx with a read-only file mount and listens on `127.0.0.1:8080`. For static hosting, publish only the `demo/` directory. Cloudflare Pages can serve its `index.html` directly without a build step.
+Compose serves the page through Nginx with a read-only file mount and listens on `127.0.0.1:8080`. The live site uses Cloudflare Pages Direct Upload. To refresh it, publish only the contents of `demo/` to the `board-demo` project with `index.html` at the root. No build step is needed. Pushing to GitHub alone does not update the site.
 
 ## Design goals
 
