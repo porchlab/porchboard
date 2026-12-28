@@ -3,24 +3,24 @@ const status = $('#status');
 const dialog = $('dialog');
 const form = $('dialog form');
 
-export async function api(path, method = 'GET', body) {
+export async function api(path, method = 'GET', body, current = () => true) {
   const session = sessionVersion;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
-    return await requestJSON(path, method, body, session, controller.signal);
+    return await requestJSON(path, method, body, session, controller.signal, current);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function requestJSON(path, method, body, session, signal) {
+async function requestJSON(path, method, body, session, signal, current) {
   const response = await fetch('/api/' + path, {
     method, signal, keepalive: path === 'session' && method === 'DELETE', headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
-    if (session === sessionVersion && path !== 'session') clearCalendar(error);
+    if (current() && session === sessionVersion && path !== 'session') clearCalendar(error);
     throw error;
   }
   const value = await response.json();
@@ -275,10 +275,12 @@ $('#signin').onsubmit = async e => {
     if (err.status !== 401) return lockCalendar(true);
     // A different tab may have obtained a valid cookie since this form opened.
     try {
+      const requestedAt = Date.now();
       const settings = await api('settings');
       if (version !== sessionVersion) return;
-      expiresAt = Date.now() + settings.remaining * 1000;
+      expiresAt = requestedAt + settings.remaining * 1000;
       lockCalendar();
+      if (!locked) return;
       status.prepend('Code rejected. Another session is active in this browser. ');
     } catch (check) {
       if (version === sessionVersion) lockCalendar(true);
@@ -340,6 +342,7 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
     }
   };
 }
+let activeProbe = 0;
 async function checkSession() {
   if (locked) {
     // A 401 returns to sign-in. Success alone must never uncover the calendar.
@@ -358,11 +361,13 @@ async function checkSession() {
   }
   if (!$('main').hidden && !$('#account').hidden) {
     const token = generation;
+    const probe = ++activeProbe;
+    const current = () => token === generation && probe === activeProbe;
     const requestedAt = Date.now();
     if (requestedAt >= validUntil) return lockCalendar();
     try {
-      const [settings, people] = await Promise.all([api('settings'), api('members')]);
-      if (token !== generation) return;
+      const [settings, people] = await Promise.all(['settings','members'].map(path => api(path, 'GET', undefined, current)));
+      if (!current()) return;
       if (!renew(settings, requestedAt)) return;
       if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
