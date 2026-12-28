@@ -3,28 +3,34 @@ const status = $('#status');
 const dialog = $('dialog');
 const form = $('dialog form');
 
-export async function api(path, method = 'GET', body, current = () => true) {
+// Only a successful, later settings check supersedes a rejection.
+let requestOrder = 0, lastVerified = 0;
+export async function api(path, method = 'GET', body) {
   const session = sessionVersion;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
-    return await requestJSON(path, method, body, session, controller.signal, current);
+    return await requestJSON(path, method, body, session, controller.signal, ++requestOrder);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function requestJSON(path, method, body, session, signal, current) {
+async function requestJSON(path, method, body, session, signal, order) {
   const response = await fetch('/api/' + path, {
     method, signal, keepalive: path === 'session' && method === 'DELETE', headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
-    if (current() && session === sessionVersion && path !== 'session') clearCalendar(error);
+    if (order >= lastVerified && session === sessionVersion && path !== 'session') clearCalendar(error);
     throw error;
   }
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
+  if (session === sessionVersion && path === 'settings' && method === 'GET') {
+    lastVerified = Math.max(lastVerified, order);
+    value.order = order;
+  }
   return value;
 }
 
@@ -118,6 +124,7 @@ async function load(date) {
   try {
     const settings = await api('settings');
     if (token !== generation) return;
+    if (settings.order < lastVerified) return load(focus);
     if (!renew(settings, requestedAt)) return;
     let zoneWarning = '';
     try {
@@ -155,6 +162,7 @@ async function load(date) {
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
+    if (error.status === 401) return load(focus);
     lockCalendar(true);
   }
 }
@@ -342,17 +350,14 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
     }
   };
 }
-let activeProbe = 0;
 async function checkSession() {
   if (locked) {
     // A 401 returns to sign-in. Success alone must never uncover the calendar.
-    // A locked view has no active edits. Only its newest probe may update it,
-    // including the 401 handler inside api().
-    const version = ++sessionVersion;
+    const version = sessionVersion;
     const requestedAt = Date.now();
     try {
       const settings = await api('settings');
-      if (version !== sessionVersion || !locked || settings.fictional) return;
+      if (version !== sessionVersion || !locked || settings.fictional || settings.order < lastVerified) return;
       expiresAt = requestedAt + settings.remaining * 1000;
       clearTimeout(expiryTimer);
       expiryTimer = setTimeout(() => clearCalendar({status:401}), Math.max(0,expiresAt - Date.now()));
@@ -361,13 +366,11 @@ async function checkSession() {
   }
   if (!$('main').hidden && !$('#account').hidden) {
     const token = generation;
-    const probe = ++activeProbe;
-    const current = () => token === generation && probe === activeProbe;
     const requestedAt = Date.now();
     if (requestedAt >= validUntil) return lockCalendar();
     try {
-      const [settings, people] = await Promise.all(['settings','members'].map(path => api(path, 'GET', undefined, current)));
-      if (!current()) return;
+      const [settings, people] = await Promise.all([api('settings'), api('members')]);
+      if (token !== generation || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
       if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
