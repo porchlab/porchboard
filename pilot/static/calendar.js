@@ -1,13 +1,17 @@
 const $ = s => document.querySelector(s);
 const status = $('#status');
 const dialog = $('dialog');
-const form = $('form');
+const form = $('dialog form');
 
 export async function api(path, method = 'GET', body) {
   const response = await fetch('/api/' + path, {
-    method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+    method, headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
   });
-  if (response.status === 401) throw Object.assign(new Error('Signed out'), {status:401});
+  if (response.status === 401) {
+    const error = Object.assign(new Error('Signed out'), {status:401});
+    clearCalendar(error);
+    throw error;
+  }
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   return value;
@@ -83,6 +87,13 @@ async function load(date) {
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
+    $('#signin').hidden = true;
+    $('#account').hidden = !!settings.fictional;
+    $('#manage').hidden = settings.role !== 'manager';
+    $('#role').textContent = settings.role || '';
+    if (!$('#manage').open) $('#zone').elements.timezone.value = settings.timezone;
+    $('#setup').textContent = settings.fictional ? '' : 'No calendars shared yet. Ask a manager to connect a calendar.';
+    $('#create').hidden = !settings.fictional;
     $('#create').disabled = false;
     $('main').hidden = false;
     status.textContent = '';
@@ -95,6 +106,11 @@ async function load(date) {
 function clearCalendar(error) {
     generation++;
     $('main').hidden = true;
+    focus = today = undefined;
+    $('#manage').open = false;
+    for (const f of document.forms) f.reset();
+    for (const id of ['#role','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
+    $('#signin').hidden = error.status !== 401;
     dialog.close();
     form.reset();
     events = members = [];
@@ -118,7 +134,7 @@ $('#create').onclick = () => {
   form.reset();
   form.elements.start.value = focus+'T09:00';
   form.elements.end.value = focus+'T10:00';
-  $('form p').textContent = '';
+  $('dialog form p').textContent = '';
   dialog.showModal();
 };
 $('#cancel').onclick = () => dialog.close();
@@ -135,11 +151,58 @@ form.onsubmit = async e => {
     dialog.close();
     await load(draft.start.slice(0,10));
   } catch (error) {
-    if (error.status === 401) return clearCalendar(error);
-    $('form p').textContent = 'Could not save. Check the times and connection.';
+    if (error.status === 401) return;
+    $('dialog form p').textContent = 'Could not save. Check the times and connection.';
   } finally {
     saving = false;
     for (const field of form.elements) field.disabled = false;
   }
 };
+
+$('#signin').onsubmit = async e => {
+  e.preventDefault();
+  const code = $('#signin').elements.code.value.trim();
+  $('#signin').reset();
+  try {
+    await api('session','POST',{code});
+    await load();
+  } catch (err) {
+    status.textContent = err.status === 401 ? 'Signed out. Check your access code.' : 'Sign-in unavailable.';
+  }
+};
+$('#signout').onclick = async () => {
+  clearCalendar({status:401});
+  $('#signin').hidden = true;
+  try {
+    await api('session','DELETE');
+    $('#signin').hidden = false;
+  } catch (err) {
+    if (err.status !== 401) {
+      status.textContent = 'Server sign-out failed. Clear site cookies on this device or retry.';
+      status.append(button('Retry', $('#signout').onclick));
+    }
+  }
+};
+for (const [id,path,method] of [['zone','settings','PUT'],['member','members','POST']]) {
+  const target = $('#'+id);
+  target.onsubmit = async e => {
+    e.preventDefault();
+    $('#setupError').textContent = '';
+    try {
+      await api(path,method,Object.fromEntries(new FormData(target)));
+      if (id === 'member') target.reset();
+      await load(focus);
+    } catch (err) {
+      if (err.status !== 401) $('#setupError').textContent = 'Could not update settings. Check the values and access.';
+    }
+  };
+}
+async function checkSession() {
+  if (!$('main').hidden && !$('#account').hidden) {
+    try { await api('settings'); } catch { /* api clears an invalid session */ }
+  }
+}
+window.addEventListener('pageshow', checkSession);
+window.addEventListener('focus', checkSession);
+setInterval(checkSession, 30000);
 load();

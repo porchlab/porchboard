@@ -26,3 +26,8 @@ section.today { background:var(--soft) }
 .date { font-weight:600; font-size:.94rem; padding:0; background:none; border-color:transparent }
 .event { display:block; width:100%; text-align:left; overflow-wrap:anywhere; background:var(--soft); margin:.25rem 0; border-radius:.5rem }
 @media(max-width:700px) { .grid .event { display:none } .grid section { padding:.1rem; text-align:center } }
+[hidden] { display:none !important }
+#signin,#manage form { max-width:26rem; padding:1rem 0 }
+summary { cursor:pointer; padding:.7rem 0; font-weight:600 }
+#role { margin-left:1rem }
+input[type=color] { width:6rem; padding:.25rem }

@@ -1,0 +1,80 @@
+from conftest import serve
+from playwright.sync_api import expect
+
+from pilot import create_app, household
+
+
+def login(app, code):
+    client = app.test_client()
+    client.environ_base["HTTP_X_PORCHBOARD"] = "1"
+    assert client.post("/api/session", json={"code": code}).status_code == 200
+    return client
+
+
+def denied(client):
+    for url in ("members", "settings", "events", "connection"):
+        assert client.get("/api/" + url).status_code == 401
+        assert client.post("/api/" + url, json={}).status_code == 401
+
+
+def test_access(tmp_path):
+    app = create_app(directory=tmp_path)
+    db = household.connect(app.config["DATABASE"])
+    code = household.invite(db, "a", "manager")
+    guest = household.invite(db, "b", "member")
+    denied(app.test_client())
+    assert (
+        app.test_client().post("/api/session", json={"code": code}).status_code == 403
+    )
+    first, second = login(app, code), login(app, guest)
+    assert first.get("/api/members").json == []
+    assert second.get("/api/connection").status_code == 403
+    assert (
+        second.put("/api/settings", json={"timezone": "Asia/Tokyo"}).status_code == 403
+    )
+    assert second.post("/api/members", json={}).status_code == 403
+    assert first.put("/api/settings", json={"timezone": "unknown"}).status_code == 400
+    assert (
+        first.put("/api/settings", json={"timezone": "Asia/Tokyo"}).status_code == 200
+    )
+    assert (
+        first.post(
+            "/api/members", json={"name": "River", "color": "#134b39"}
+        ).status_code
+        == 200
+    )
+    for client in (second, login(create_app(directory=tmp_path), guest)):
+        assert client.get("/api/settings").json["timezone"] == "Asia/Tokyo"
+        assert client.get("/api/members").json == [
+            {"id": 1, "name": "River", "color": "#134b39"}
+        ]
+    household.revoke(db, "b")
+    denied(second)
+    assert second.post("/api/session", json={"code": guest}).status_code == 401
+    assert first.delete("/api/session").status_code == 200
+    denied(first)
+    third = login(app, code)
+    with db:
+        db.execute("UPDATE sessions SET expires=0")
+    denied(third)
+    db.close()
+
+
+def test_sign_in(page, tmp_path):
+    app = create_app(directory=tmp_path)
+    db = household.connect(app.config["DATABASE"])
+    code = household.invite(db, "owner", "manager")
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(code)
+        page.get_by_text("Sign in", exact=True).click()
+        page.get_by_text("No calendars shared", exact=False).wait_for()
+        page.get_by_text("Household settings", exact=True).click()
+        page.get_by_label("Member name").fill("Private example")
+        page.get_by_text("Add member").click()
+        expect(page.locator("#members")).to_contain_text("Private example")
+        page.get_by_text("Sign out", exact=True).click()
+        page.get_by_text("Sign in", exact=True).wait_for()
+        expect(page.locator("body")).not_to_contain_text("Private example")
+        assert not page.context.cookies()
+    db.close()

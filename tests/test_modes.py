@@ -83,8 +83,8 @@ def test_sign_out_on_save(page):
         expect(page.locator(".event")).to_have_count(0)
 
 
-def test_normal_and_offline(page):
-    app = create_app()
+def test_normal_and_offline(page, tmp_path):
+    app = create_app(directory=tmp_path)
     assert app.test_client().get("/api/events").status_code == 401
     with serve(app) as url:
         page.goto(url)

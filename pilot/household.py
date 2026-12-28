@@ -1,0 +1,197 @@
+"""A single household per private deployment."""
+
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from flask import abort, g, jsonify, request
+
+MIGRATIONS = [
+    """
+    CREATE TABLE access (label TEXT PRIMARY KEY, role TEXT NOT NULL, digest TEXT UNIQUE);
+    CREATE TABLE sessions (digest TEXT PRIMARY KEY, label TEXT REFERENCES access ON DELETE CASCADE, expires INTEGER);
+    CREATE TABLE settings (timezone TEXT NOT NULL);
+    INSERT INTO settings VALUES ('UTC');
+    CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL);
+    """
+]
+
+
+def connect(path):
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def provision(directory=None):
+    folder = Path(
+        directory or os.environ.get("PORCH_DATA", "~/.local/share/porchboard")
+    ).expanduser()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / "household.sqlite"
+    path.touch(mode=0o600, exist_ok=True)
+    db = connect(path)
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(MIGRATIONS):
+            raise RuntimeError("Database is newer than this service")
+        for number, sql in enumerate(MIGRATIONS[version:], version + 1):
+            db.executescript(
+                f"BEGIN IMMEDIATE;{sql} PRAGMA user_version={number}; COMMIT;"
+            )
+    finally:
+        db.close()
+    return path
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def invite(db, label, role):
+    code = secrets.token_urlsafe(32)
+    with db:
+        db.execute("INSERT INTO access VALUES (?,?,?)", (label, role, digest(code)))
+    return code
+
+
+def revoke(db, label):
+    with db:
+        return db.execute("DELETE FROM access WHERE label=?", (label,)).rowcount
+
+
+def payload():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400)
+    return data
+
+
+def manager():
+    if g.role != "manager":
+        abort(403)
+
+
+def install(app, directory, secure):
+    path = provision(directory)
+    app.config["DATABASE"] = path
+    cookie = "__Host-porch" if secure else "porch"
+    lifetime = 7 * 86400
+
+    @app.before_request
+    def authorize():
+        if not request.path.startswith("/api/"):
+            return
+        g.db = connect(path)
+        g.sid = digest(request.cookies.get(cookie, ""))
+        if request.endpoint != "signin":
+            row = g.db.execute(
+                """SELECT role FROM sessions JOIN access USING(label)
+                               WHERE sessions.digest=? AND expires>?""",
+                (g.sid, time.time()),
+            ).fetchone()
+            if not row:
+                abort(401)
+            g.role = row["role"]
+        if (
+            request.method not in ("GET", "HEAD")
+            and request.headers.get("X-PorchBoard") != "1"
+        ):
+            abort(403)
+
+    @app.teardown_appcontext
+    def close(_):
+        db = g.pop("db", None)
+        if db is not None:
+            db.close()
+
+    @app.post("/api/session")
+    def signin():
+        code = payload().get("code")
+        if not isinstance(code, str) or not re.fullmatch("[A-Za-z0-9_-]{43}", code):
+            abort(401)
+        sid = secrets.token_urlsafe(32)
+        with g.db:
+            g.db.execute(
+                "DELETE FROM sessions WHERE expires<=? OR digest=?",
+                (time.time(), g.sid),
+            )
+            if not g.db.execute(
+                "INSERT INTO sessions SELECT ?,label,? FROM access WHERE digest=?",
+                (digest(sid), int(time.time()) + lifetime, digest(code)),
+            ).rowcount:
+                abort(401)
+        res = jsonify(ok=True)
+        res.set_cookie(
+            cookie,
+            sid,
+            secure=secure,
+            httponly=True,
+            samesite="Strict",
+            max_age=lifetime,
+        )
+        return res
+
+    @app.delete("/api/session")
+    def signout():
+        with g.db:
+            g.db.execute("DELETE FROM sessions WHERE digest=?", (g.sid,))
+        res = jsonify(ok=True)
+        res.delete_cookie(cookie, secure=secure, httponly=True, samesite="Strict")
+        return res
+
+    @app.route("/api/settings", methods=["GET", "PUT"])
+    def settings():
+        if request.method == "PUT":
+            manager()
+            zone = payload().get("timezone")
+            try:
+                if not isinstance(zone, str) or len(zone) > 100:
+                    abort(400)
+                ZoneInfo(zone)
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                abort(400)
+            with g.db:
+                g.db.execute("UPDATE settings SET timezone=?", (zone,))
+        return dict(
+            timezone=g.db.execute("SELECT timezone FROM settings").fetchone()[0],
+            role=g.role,
+        )
+
+    @app.route("/api/members", methods=["GET", "POST"])
+    def members():
+        if request.method == "POST":
+            manager()
+            data = payload()
+            name, color = data.get("name"), data.get("color")
+            if (
+                not isinstance(name, str)
+                or not 0 < len(name.strip()) <= 60
+                or not isinstance(color, str)
+                or not re.fullmatch("#[a-fA-F0-9]{6}", color)
+            ):
+                abort(400)
+            with g.db:
+                g.db.execute(
+                    "INSERT INTO members(name,color) VALUES (?,?)",
+                    (name.strip(), color),
+                )
+        return [dict(row) for row in g.db.execute("SELECT * FROM members ORDER BY id")]
+
+    @app.get("/api/connection")
+    def connection():
+        manager()
+        return {"connected": False}
+
+    @app.get("/api/events")
+    def events():
+        from . import interval
+
+        interval()
+        return {"events": [], "calendars": []}

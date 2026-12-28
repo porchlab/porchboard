@@ -10,7 +10,29 @@
 <body>
   <header><strong>PorchBoard</strong><span id="source"></span></header>
   <p id="status" role="status">Opening calendar…</p>
+  <form id="signin" hidden>
+    <label>Household access code<input name="code" type="password" autocomplete="off" required></label>
+    <button class="primary">Sign in</button>
+  </form>
   <main hidden>
+    <div id="account" hidden>
+      <button id="signout">Sign out</button>
+      <span id="role"></span>
+      <details id="manage" hidden>
+        <summary>Household settings</summary>
+        <form id="zone">
+          <label>Time zone<input required name="timezone" placeholder="Europe/London"></label>
+          <button>Update time zone</button>
+        </form>
+        <form id="member">
+          <label>Member name<input required name="name" maxlength="60"></label>
+          <label>Member color<input name="color" type="color" value="#24775a"></label>
+          <button>Add member</button>
+        </form>
+        <p role="alert" id="setupError"></p>
+      </details>
+    </div>
+    <p id="setup"></p>
     <nav aria-label="Calendar">
       <button id="previous" aria-label="Previous period">‹</button>
       <button id="today">Today</button>
