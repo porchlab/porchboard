@@ -3,7 +3,7 @@ const status = $('#status');
 const dialog = $('dialog');
 const form = $('dialog form');
 
-// Only a successful, later settings check supersedes a rejection.
+// Order successful reads. A conflicting rejection requires fresh authorization.
 let requestOrder = 0, lastVerified = 0;
 export async function api(path, method = 'GET', body) {
   const session = sessionVersion;
@@ -22,7 +22,15 @@ async function requestJSON(path, method, body, session, signal, order) {
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
-    if (order >= lastVerified && session === sessionVersion && path !== 'session') clearCalendar(error);
+    if (session === sessionVersion && path !== 'session') {
+      if (order < lastVerified) {
+        lockCalendar();
+        if (locked) {
+          status.prepend('Access changed. The request failed. ');
+          void checkSession();
+        }
+      } else clearCalendar(error);
+    }
     throw error;
   }
   const value = await response.json();
@@ -107,7 +115,9 @@ function renew(settings, requestedAt) {
   return true;
 }
 
+let loading = false;
 async function load(date) {
+  loading = true;
   if (locked) {
     // Neither old authorization probes nor the old deadline apply to a replacement cookie.
     locked = false;
@@ -124,7 +134,6 @@ async function load(date) {
   try {
     const settings = await api('settings');
     if (token !== generation) return;
-    if (settings.order < lastVerified) return load(focus);
     if (!renew(settings, requestedAt)) return;
     let zoneWarning = '';
     try {
@@ -162,8 +171,9 @@ async function load(date) {
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
-    if (error.status === 401) return load(focus);
     lockCalendar(true);
+  } finally {
+    if (token === generation) loading = false;
   }
 }
 
@@ -193,6 +203,7 @@ let memberSubmission;
 
 function clearCalendar(error) {
     generation++;
+    loading = false;
     sessionVersion++;
     locked = false;
     if (error.status === 401) {
@@ -351,6 +362,7 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
   };
 }
 async function checkSession() {
+  if (loading) return;
   if (locked) {
     // A 401 returns to sign-in. Success alone must never uncover the calendar.
     const version = sessionVersion;
