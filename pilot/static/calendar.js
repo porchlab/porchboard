@@ -74,7 +74,7 @@ function renew(settings, requestedAt) {
   if (settings.fictional) return true;
   clearTimeout(expiryTimer);
   validUntil = requestedAt + Math.min(120000, settings.remaining * 1000);
-  const expire = () => clearCalendar({status:401});
+  const expire = lockCalendar;
   if (validUntil <= Date.now()) {
     expire();
     return false;
@@ -83,7 +83,7 @@ function renew(settings, requestedAt) {
   return true;
 }
 
-async function load(date) {
+async function load(date, verifying = false) {
   const requestedAt = Date.now();
   focus = date || today;
   $('#create').disabled = true;
@@ -125,9 +125,19 @@ async function load(date) {
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
-    clearCalendar(error);
+    if (verifying || (activeZone && !$('#account').hidden && !$('main').hidden && error.status !== 401)) lockCalendar();
+    else clearCalendar(error);
   }
 }
+
+function lockCalendar() {
+  clearCalendar({});
+  status.textContent = 'Session unverified. Private calendar hidden. ';
+  status.append(button('Verify session', () => load(undefined, true)), button('Sign out', $('#signout').onclick));
+}
+
+const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('porch-session') : null;
+sessionChannel?.addEventListener('message', () => clearCalendar({status:401}));
 
 function clearCalendar(error) {
     generation++;
@@ -203,6 +213,7 @@ $('#signout').onclick = async () => {
   $('#signin').hidden = true;
   try {
     await api('session','DELETE');
+    sessionChannel?.postMessage('signed-out');
     $('#signin').hidden = false;
   } catch (err) {
     if (err.status !== 401) {
@@ -215,17 +226,24 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
   const target = $('#'+id);
   target.onsubmit = async e => {
     e.preventDefault();
+    const submit = target.querySelector('button');
+    if (submit.disabled) return;
+    submit.disabled = true;
     $('#setupError').textContent = '';
     try {
       if (id === 'zone') new Intl.DateTimeFormat('en', {timeZone: target.elements.timezone.value});
       const token = generation;
-      await api(path,method,Object.fromEntries(new FormData(target)));
+      const values = Object.fromEntries(new FormData(target));
+      for (const input of target.querySelectorAll('input')) input.disabled = true;
+      await api(path,method,values);
       if (token !== generation) return;
       if (id === 'member') target.reset();
       else zoneEdited = false;
       await load(focus);
     } catch (err) {
       if (err.status !== 401) $('#setupError').textContent = 'Could not update settings. Check the values and access.';
+    } finally {
+      for (const field of target.elements) field.disabled = false;
     }
   };
 }
@@ -233,7 +251,7 @@ async function checkSession() {
   if (!$('main').hidden && !$('#account').hidden) {
     const token = generation;
     const requestedAt = Date.now();
-    if (requestedAt >= validUntil) return clearCalendar({status:401});
+    if (requestedAt >= validUntil) return lockCalendar();
     try {
       const [settings, people] = await Promise.all([api('settings'), api('members')]);
       if (token !== generation) return;
