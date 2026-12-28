@@ -48,9 +48,16 @@ def test_fixture(page):
         page.get_by_text("Observatory visit", exact=False).wait_for()
         page.get_by_text("Add event").click()
         page.get_by_label("Event title").fill("Practice")
-        page.get_by_text("Save", exact=True).click()
+        page.locator("dialog form").evaluate(
+            "(f) => { f.requestSubmit(); f.requestSubmit() }"
+        )
         page.get_by_text("Practice", exact=False).wait_for()
         expect(page.get_by_text("Reset demo")).to_have_count(0)
+        expect(page.locator(".event").first).to_contain_text("Practice")
+        page.route("**/api/**", lambda r: r.abort())
+        page.locator("#today").click()
+        page.get_by_text("Household server unavailable", exact=False).wait_for()
+        expect(page.locator(".event")).to_have_count(0)
 
 
 def test_normal_and_offline(page):

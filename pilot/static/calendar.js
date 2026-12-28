@@ -56,7 +56,7 @@ function render() {
     for (const item of rows) {
       const entry = document.createElement('div');
       entry.className = 'event';
-      entry.textContent = item.start.slice(11,16) + ' ' + item.title;
+      entry.textContent = (item.start.slice(0,10) < date ? 'Continues' : item.start.slice(11,16)) + ' ' + item.title;
       cell.append(entry);
     }
     days.append(cell);
@@ -77,7 +77,7 @@ async function load(date) {
     ]);
     if (token !== generation) return;
     members = people;
-    events = schedule.events;
+    events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
     $('main').hidden = false;
@@ -85,6 +85,11 @@ async function load(date) {
   } catch (error) {
     if (token !== generation) return;
     $('main').hidden = true;
+    dialog.close();
+    form.reset();
+    events = members = [];
+    $('#days').replaceChildren();
+    $('#members').replaceChildren();
     $('#source').textContent = '';
     status.textContent = error.status === 401 ? 'Signed out' : 'Household server unavailable. Reload to retry.';
   }
@@ -108,15 +113,23 @@ $('#create').onclick = () => {
   dialog.showModal();
 };
 $('#cancel').onclick = () => dialog.close();
+let saving = false;
+dialog.oncancel = e => { if (saving) e.preventDefault(); };
 form.onsubmit = async e => {
   e.preventDefault();
+  if (saving) return;
+  saving = true;
   const draft = Object.fromEntries(new FormData(form));
+  for (const field of form.elements) field.disabled = true;
   try {
     await api('events', 'POST', draft);
     dialog.close();
-    load(draft.start.slice(0,10));
+    await load(draft.start.slice(0,10));
   } catch {
     $('form p').textContent = 'Could not save. Check the times and connection.';
+  } finally {
+    saving = false;
+    for (const field of form.elements) field.disabled = false;
   }
 };
 load();
