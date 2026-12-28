@@ -1,0 +1,87 @@
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+from icalendar import Calendar
+
+from pilot.ical import Resource
+
+
+def fixture(name):
+    return (Path(__file__).parent / "fixtures" / (name + ".ics")).read_bytes()
+
+
+def read(raw, zone="America/New_York"):
+    return Resource(raw, "school", "asset", '"v1"', zone)
+
+
+def test_series():
+    r = read(fixture("weekly"))
+    rows = r.between(date(2026, 3, 1), date(2026, 4, 10))
+    assert [x["start"] for x in rows] == [
+        "2026-03-01T09:00:00",
+        "2026-03-08T09:00:00",
+        "2026-03-23T11:00:00",
+        "2026-04-05T09:00:00",
+    ]
+    moved = rows[2]
+    assert moved["recurrence_id"].startswith("2026-03-22T09:00")
+    assert moved["uid"] == rows[0]["uid"] and moved["source"] == "school"
+    assert moved["editor"] is None and moved["reason"]
+    assert r.between(date(2026, 3, 23), date(2026, 3, 24)) == [moved]
+    assert not r.between(date(2026, 3, 22), date(2026, 3, 23))
+    with pytest.raises(ValueError):
+        r.rewrite("Flatten")
+
+
+@pytest.mark.parametrize("zone", ["America/New_York", "Pacific/Auckland"])
+def test_dates(zone):
+    r = read(fixture("holiday"), zone)
+    (row,) = r.between(date(2026, 3, 3), date(2026, 3, 4))
+    assert row["all_day"] and row["end"] == "2026-03-04T00:00:00"
+    assert not r.between(date(2026, 3, 4), date(2026, 3, 5))
+    r = read(fixture("alarm"), zone)
+    (row,) = r.between(date(2026, 3, 4), date(2026, 3, 5))
+    assert row["start"] == "2026-03-03T23:00:00"
+    assert not row["all_day"]
+    changed = r.rewrite("Museum", datetime(2026, 3, 4, 22), datetime(2026, 3, 4, 23))
+    event = Calendar.from_ical(changed).walk("VEVENT")[0]
+    assert event.start == datetime(2026, 3, 4, 22)
+    assert str(event["SUMMARY"]) == "Museum"
+    assert str(event["X-EXAMPLE"]) == "keep"
+    assert event.walk("VALARM")[0].to_ical() == r.master.walk("VALARM")[0].to_ical()
+    assert str(event["UID"]) == row["uid"]
+
+
+def test_simple_series():
+    raw = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    r = read(raw)
+    assert not r.reason
+    changed = r.rewrite("New name", datetime(2026, 3, 1, 10), datetime(2026, 3, 1, 11))
+    rows = read(changed).between(date(2026, 3, 1), date(2026, 4, 10))
+    assert len(rows) == 6 and all(row["start"].endswith("10:00:00") for row in rows)
+    assert rows[-1]["editor"]["start"] == rows[0]["start"]
+    assert read(raw, "UTC").reason
+    with pytest.raises(ValueError):
+        r.rewrite("Gap", datetime(2026, 3, 8, 2, 30), datetime(2026, 3, 8, 4))
+
+
+def test_utc():
+    raw = (
+        fixture("alarm")
+        .replace(b"T230000", b"T230000Z")
+        .replace(b"T010000", b"T010000Z")
+    )
+    (row,) = read(raw).between(date(2026, 3, 3), date(2026, 3, 4))
+    assert row["start"] == "2026-03-03T18:00:00"
+    assert row["end"] == "2026-03-03T20:00:00"
+
+
+def test_cancelled_slot_without_start():
+    raw = fixture("weekly").replace(
+        b"DTSTART;TZID=America/New_York:20260329T090000\nDTEND;TZID=America/New_York:20260329T100000\n",
+        b"",
+    )
+    r = read(raw)
+    assert len(r.between(date(2026, 3, 1), date(2026, 4, 10))) == 4
+    assert not r.between(date(2026, 3, 29), date(2026, 3, 30))
