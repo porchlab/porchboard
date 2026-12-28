@@ -103,9 +103,11 @@ function renew(settings, requestedAt) {
 
 async function load(date) {
   if (locked) {
-    // Invalidate outstanding authorization probes before verifying a new cookie.
+    // Neither old authorization probes nor the old deadline apply to a replacement cookie.
     locked = false;
     sessionVersion++;
+    clearTimeout(expiryTimer);
+    expiresAt = validUntil = undefined;
   }
   const requestedAt = Date.now();
   focus = date || today;
