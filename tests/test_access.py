@@ -165,8 +165,10 @@ def test_rejected_code_with_shared_cookie(page, tmp_path):
         peer.get_by_text("Sign in", exact=True).click()
         expect(peer.locator("#status")).to_contain_text("Another session is active")
         expect(peer.locator("main")).not_to_be_visible()
-        peer.get_by_role("button", name="Sign out", exact=True).click()
-        expect(page.locator("#signin")).to_be_visible()
+        household.revoke(db, "one")
+        peer.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(peer.locator("#signin")).to_be_visible()
+        expect(peer.locator("main")).not_to_be_visible()
         peer.close()
     db.close()
 

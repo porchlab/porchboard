@@ -85,7 +85,7 @@ function render() {
   }
 }
 
-let expiryTimer, validUntil, expiresAt, zoneEdited = false, sessionVersion = 0;
+let expiryTimer, validUntil, expiresAt, zoneEdited = false, sessionVersion = 0, locked = false;
 $('#zone').elements.timezone.oninput = () => { zoneEdited = $('#zone').elements.timezone.value !== activeZone; };
 function renew(settings, requestedAt) {
   if (settings.fictional) return true;
@@ -125,6 +125,7 @@ async function load(date) {
       api('members'), api('events?start='+start+'&end='+add(start, count))
     ]);
     if (token !== generation) return;
+    locked = false;
     activeZone = settings.timezone;
     $('#zoneWarning').textContent = zoneWarning;
     members = people;
@@ -154,6 +155,7 @@ function lockCalendar(unavailable = false) {
   const remaining = expiresAt - Date.now();
   if (remaining <= 0) return clearCalendar({status:401});
   clearCalendar({});
+  locked = true;
   if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
   status.textContent = (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
   status.append(button('Verify session', () => load()), button('Sign out', $('#signout').onclick));
@@ -176,6 +178,7 @@ let memberSubmission;
 function clearCalendar(error) {
     generation++;
     sessionVersion++;
+    locked = false;
     if (error.status === 401) {
       memberSubmission = undefined;
       expiresAt = undefined;
@@ -330,6 +333,11 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
   };
 }
 async function checkSession() {
+  if (locked) {
+    // A 401 returns to sign-in. Success alone must never uncover the calendar.
+    try { await api('settings'); } catch { /* Keep private data hidden. */ }
+    return;
+  }
   if (!$('main').hidden && !$('#account').hidden) {
     const token = generation;
     const requestedAt = Date.now();
