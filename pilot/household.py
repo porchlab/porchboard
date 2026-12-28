@@ -18,7 +18,11 @@ MIGRATIONS = [
     CREATE TABLE settings (timezone TEXT NOT NULL);
     INSERT INTO settings VALUES ('UTC');
     CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL);
+    """,
     """
+    ALTER TABLE members ADD COLUMN submission TEXT;
+    CREATE UNIQUE INDEX submission_id ON members(submission);
+    """,
 ]
 
 
@@ -189,12 +193,25 @@ def install(app, directory, secure):
                 or not re.fullmatch("#[a-fA-F0-9]{6}", color)
             ):
                 abort(400)
+            key = data.get("submission")
+            if key is not None and (
+                not isinstance(key, str) or not re.fullmatch("[a-f0-9-]{36}", key)
+            ):
+                abort(400)
             with g.db:
-                g.db.execute(
-                    "INSERT INTO members(name,color) VALUES (?,?)",
-                    (name.strip(), color),
-                )
-        return [dict(row) for row in g.db.execute("SELECT * FROM members ORDER BY id")]
+                if not g.db.execute(
+                    "INSERT INTO members(name,color,submission) VALUES (?,?,?) ON CONFLICT(submission) DO NOTHING",
+                    (name.strip(), color, key),
+                ).rowcount:
+                    original = g.db.execute(
+                        "SELECT name,color FROM members WHERE submission=?", (key,)
+                    ).fetchone()
+                    if tuple(original) != (name.strip(), color):
+                        abort(409)
+        return [
+            dict(row)
+            for row in g.db.execute("SELECT id,name,color FROM members ORDER BY id")
+        ]
 
     @app.get("/api/connection")
     def connection():

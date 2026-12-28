@@ -16,13 +16,13 @@ export async function api(path, method = 'GET', body) {
 
 async function requestJSON(path, method, body, session, signal) {
   const response = await fetch('/api/' + path, {
-    method, signal, headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
+    method, signal, keepalive: path === 'session' && method === 'DELETE', headers: {'Content-Type':'application/json', 'X-PorchBoard':'1'}, body: JSON.stringify(body)
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
     if (session === sessionVersion) {
       clearCalendar(error);
-      if (!(path === 'session' && method === 'POST')) sessionChannel?.postMessage('signed-out');
+
     }
     throw error;
   }
@@ -162,11 +162,23 @@ function lockCalendar(unavailable = false) {
 }
 
 const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('porch-session') : null;
-sessionChannel?.addEventListener('message', () => clearCalendar({status:401}));
+function showSignout(state) {
+  clearCalendar({status: state === 'done' ? 401 : 0});
+  if (state === 'pending') {
+    status.textContent = 'Signing out… ';
+    status.append(button('Retry sign-out', $('#signout').onclick));
+  } else if (state === 'failed') {
+    status.textContent = 'Server sign-out failed. Clear site cookies on this device or retry.';
+    status.append(button('Retry', $('#signout').onclick));
+  }
+}
+sessionChannel?.addEventListener('message', e => showSignout(e.data));
+let memberSubmission;
 
 function clearCalendar(error) {
     generation++;
     sessionVersion++;
+    memberSubmission = undefined;
     if (error.status === 401) expiresAt = undefined;
     clearTimeout(expiryTimer);
     zoneEdited = false;
@@ -255,19 +267,16 @@ $('#signin').onsubmit = async e => {
   }
 };
 $('#signout').onclick = async () => {
-  clearCalendar({status:401});
-  sessionChannel?.postMessage('signed-out');
-  $('#signin').hidden = true;
+  showSignout('pending');
+  sessionChannel?.postMessage('pending');
+  let state = 'done';
   try {
     await withSessionLock(() => api('session','DELETE'));
-    sessionChannel?.postMessage('signed-out');
-    $('#signin').hidden = false;
   } catch (err) {
-    if (err.status !== 401) {
-      status.textContent = 'Server sign-out failed. Clear site cookies on this device or retry.';
-      status.append(button('Retry', $('#signout').onclick));
-    }
+    if (err.status !== 401) state = 'failed';
   }
+  showSignout(state);
+  sessionChannel?.postMessage(state);
 };
 for (const [id,path,method] of [['zone','settings','PUT'],['member','members','POST']]) {
   const target = $('#'+id);
@@ -281,10 +290,17 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
       if (id === 'zone') new Intl.DateTimeFormat('en', {timeZone: target.elements.timezone.value});
       const token = sessionVersion;
       const values = Object.fromEntries(new FormData(target));
+      if (id === 'member') {
+        const fingerprint = JSON.stringify(values);
+        if (memberSubmission?.fingerprint !== fingerprint) {
+          memberSubmission = {fingerprint, id:crypto.randomUUID()};
+        }
+        values.submission = memberSubmission.id;
+      }
       for (const input of target.querySelectorAll('input')) input.disabled = true;
       await api(path,method,values);
       if (token !== sessionVersion) return;
-      if (id === 'member') target.reset();
+      if (id === 'member') { target.reset(); memberSubmission = undefined; }
       else zoneEdited = false;
       await load(focus);
     } catch (err) {

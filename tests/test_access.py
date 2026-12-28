@@ -26,6 +26,20 @@ def denied(client):
         assert client.post("/api/" + url, json={}).status_code == 401
 
 
+def test_retried_member(tmp_path):
+    app = create_app(directory=tmp_path)
+    db = household.connect(app.config["DATABASE"])
+    client = login(app, household.invite(db, "owner", "manager"))
+    data = {"name": "River", "color": "#123456", "submission": "a" * 36}
+    for _ in range(2):
+        assert len(client.post("/api/members", json=data).json) == 1
+    data["submission"] = "b" * 36
+    assert len(client.post("/api/members", json=data).json) == 2
+    data["name"] = "Other"
+    assert client.post("/api/members", json=data).status_code == 409
+    db.close()
+
+
 def test_access(tmp_path):
     app = create_app(directory=tmp_path)
     db = household.connect(app.config["DATABASE"])
