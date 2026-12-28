@@ -9,15 +9,13 @@ from pilot import create_app
 
 def test_demo(page):
     traffic = []
+    url = os.environ.get("DEMO_URL", Path("demo/index.html").resolve().as_uri())
     page.on(
         "request",
-        lambda req: (
-            traffic.append(req.url)
-            if req.resource_type in ("xhr", "fetch", "eventsource")
-            else None
-        ),
+        lambda req: traffic.append((req.resource_type, req.url.split("#")[0])),
     )
-    page.goto(os.environ.get("DEMO_URL", Path("demo/index.html").resolve().as_uri()))
+    page.on("websocket", lambda socket: traffic.append(("websocket", socket.url)))
+    page.goto(url)
     page.get_by_role("button", name="Calendar", exact=True).first.click()
     page.get_by_role("button", name="Agenda", exact=True).click()
     page.get_by_role("button", name="Add event", exact=True).click()
@@ -38,7 +36,8 @@ def test_demo(page):
     expect(page.get_by_text("Fictional picnic")).to_have_count(0)
     page.goto(page.url.split("#")[0] + "#preview")
     page.get_by_label("Exit preview").wait_for()
-    assert traffic == []
+    page.frame_locator("iframe").locator(".board").wait_for()
+    assert set(traffic) <= {("document", url), ("document", url + "?orientation=auto")}
 
 
 def test_fixture(page):
