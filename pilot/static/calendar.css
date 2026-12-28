@@ -1,0 +1,28 @@
+/* Calendar palette and typography shared with the standalone design. */
+:root {
+  --bg:#f7f7f1; --paper:#fffefa; --ink:#233c35; --muted:#52665d; --line:#dfe3da;
+  --accent:#245846; --soft:#e2ede4; --danger:#a33429;
+  font:16px/1.45 system-ui,sans-serif; color:var(--ink); background:var(--bg);
+}
+* { box-sizing:border-box }
+body { max-width:1440px; padding:clamp(12px,3vw,42px); margin:auto }
+header,nav,#members { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap }
+header { justify-content:space-between; border-bottom:1px solid var(--line); padding-bottom:1rem }
+header strong { font: bold 1.55rem Georgia,serif; color:var(--accent); letter-spacing:-.05em }
+h1 { font:normal clamp(2rem,4vw,3rem) Georgia,serif; margin:1.25rem 0 .7rem }
+button,select,input { font:inherit; color:inherit; border:1px solid var(--line); background:var(--paper);
+  padding:.6rem .95rem; border-radius:.85rem; min-height:44px; max-width:100% }
+button,select { cursor:pointer }
+button:hover { border-color:var(--accent) }
+.primary { background:var(--accent); color:var(--paper) }
+label { display:grid; gap:.25rem; margin:1rem 0 }
+dialog { width:min(94vw,30rem); background:var(--paper); color:inherit; border:0; border-radius:22px; padding:1.6rem }
+dialog::backdrop { background:#10261e80 }
+[role=alert] { color:var(--danger) }
+#days { margin-top:1.2rem; display:grid; gap:1px; border:1px solid var(--line); background:var(--line); border-radius:18px; overflow:hidden }
+#days.grid { grid-template-columns:repeat(7,minmax(0,1fr)) }
+section { background:var(--paper); padding:.6rem; min-height:5rem; min-width:0 }
+section.today { background:var(--soft) }
+.date { font-weight:600; font-size:.94rem; padding:0; background:none; border-color:transparent }
+.event { display:block; width:100%; text-align:left; overflow-wrap:anywhere; background:var(--soft); margin:.25rem 0; border-radius:.5rem }
+@media(max-width:700px) { .grid .event { display:none } .grid section { padding:.1rem; text-align:center } }

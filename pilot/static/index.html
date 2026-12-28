@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PorchBoard · Household calendar</title>
+  <link rel="stylesheet" href="/static/calendar.css">
+  <script type="module" src="/static/calendar.js"></script>
+</head>
+<body>
+  <header><strong>PorchBoard</strong><span id="source"></span></header>
+  <p id="status" role="status">Opening calendar…</p>
+  <main hidden>
+    <nav aria-label="Calendar">
+      <button id="previous" aria-label="Previous period">‹</button>
+      <button id="today">Today</button>
+      <button id="next" aria-label="Next period">›</button>
+      <select id="view" aria-label="View">
+        <option>Agenda</option><option>Week</option><option>Month</option>
+      </select>
+      <button class="primary" id="create">Add event</button>
+    </nav>
+    <h1></h1>
+    <div id="members"></div>
+    <div id="days"></div>
+  </main>
+  <dialog>
+    <form>
+      <h2>New event</h2>
+      <label>Event title<input name="title" required maxlength="180"></label>
+      <label>Start<input name="start" type="datetime-local" required></label>
+      <label>End<input name="end" type="datetime-local" required></label>
+      <p role="alert"></p>
+      <button type="button" id="cancel">Cancel</button>
+      <button class="primary">Save</button>
+    </form>
+  </dialog>
+</body>
+</html>
