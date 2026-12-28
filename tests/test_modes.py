@@ -10,6 +10,7 @@ from pilot import create_app
 def test_demo(page):
     traffic = []
     url = os.environ.get("DEMO_URL", Path("demo/index.html").resolve().as_uri())
+    url = page.evaluate("url => new URL(url).href", url)
     page.on(
         "request",
         lambda req: traffic.append((req.resource_type, req.url.split("#")[0])),
