@@ -20,7 +20,7 @@ async function requestJSON(path, method, body, session, signal) {
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
-    if (session === sessionVersion && !(path === 'session' && method === 'DELETE')) clearCalendar(error);
+    if (session === sessionVersion && path !== 'session') clearCalendar(error);
     throw error;
   }
   const value = await response.json();
@@ -248,8 +248,8 @@ $('#signin').onsubmit = async e => {
   submit.disabled = true;
   const code = $('#signin').elements.code.value.trim();
   $('#signin').reset();
+  const version = sessionVersion;
   try {
-    const version = sessionVersion;
     await withSessionLock(async () => {
       if (version !== sessionVersion) return;
       await api('session','POST',{code});
@@ -260,6 +260,7 @@ $('#signin').onsubmit = async e => {
     });
     if (version === sessionVersion) await load();
   } catch (err) {
+    if (version !== sessionVersion) return;
     if (err.status === 401) status.textContent = 'Signed out. Check your access code.';
     else lockCalendar(true);
   } finally {
@@ -292,9 +293,9 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
     if (submit.disabled) return;
     submit.disabled = true;
     $('#setupError').textContent = '';
+    const token = sessionVersion;
     try {
       if (id === 'zone') new Intl.DateTimeFormat('en', {timeZone: target.elements.timezone.value});
-      const token = sessionVersion;
       const values = Object.fromEntries(new FormData(target));
       if (id === 'member') {
         memberSubmission ??= crypto.randomUUID();
@@ -307,6 +308,7 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
       else zoneEdited = false;
       await load(focus);
     } catch (err) {
+      if (token !== sessionVersion) return;
       if (err.status === 409 && id === 'member') {
         memberSubmission = undefined;
         $('#setupError').textContent = 'The previous member was already added. Review the list before adding another.';
