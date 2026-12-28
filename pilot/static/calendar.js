@@ -85,7 +85,7 @@ function renew(settings, requestedAt) {
   return true;
 }
 
-async function load(date, verifying = false) {
+async function load(date) {
   const requestedAt = Date.now();
   focus = date || today;
   $('#create').disabled = true;
@@ -127,18 +127,17 @@ async function load(date, verifying = false) {
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
-    if (verifying || (activeZone && !$('#account').hidden && !$('main').hidden && error.status !== 401)) lockCalendar();
-    else clearCalendar(error);
+    lockCalendar(true);
   }
 }
 
-function lockCalendar() {
+function lockCalendar(unavailable = false) {
   const remaining = expiresAt - Date.now();
   if (remaining <= 0) return clearCalendar({status:401});
   clearCalendar({});
-  expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
-  status.textContent = 'Session unverified. Private calendar hidden. ';
-  status.append(button('Verify session', () => load(undefined, true)), button('Sign out', $('#signout').onclick));
+  if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
+  status.textContent = (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
+  status.append(button('Verify session', () => load()), button('Sign out', $('#signout').onclick));
 }
 
 const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('porch-session') : null;
@@ -147,6 +146,7 @@ sessionChannel?.addEventListener('message', () => clearCalendar({status:401}));
 function clearCalendar(error) {
     generation++;
     sessionVersion++;
+    if (error.status === 401) expiresAt = undefined;
     clearTimeout(expiryTimer);
     zoneEdited = false;
     $('main').hidden = true;
@@ -272,7 +272,8 @@ async function checkSession() {
     } catch { /* api clears an invalid session */ }
   }
 }
-window.addEventListener('pageshow', checkSession);
+window.addEventListener('pagehide', () => clearCalendar({}));
+window.addEventListener('pageshow', e => { if (e.persisted) load(); });
 window.addEventListener('focus', checkSession);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
 setInterval(checkSession, 30000);

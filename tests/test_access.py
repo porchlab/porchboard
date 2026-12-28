@@ -12,6 +12,15 @@ def login(app, code):
 
 
 def denied(client):
+    db = household.connect(client.application.config["DATABASE"])
+    before = db.execute("SELECT timezone FROM settings").fetchone()[0]
+    client.environ_base["HTTP_X_PORCHBOARD"] = "1"
+    assert (
+        client.put("/api/settings", json={"timezone": "America/Chicago"}).status_code
+        == 401
+    )
+    assert db.execute("SELECT timezone FROM settings").fetchone()[0] == before
+    db.close()
     for url in ("members", "settings", "events", "connection"):
         assert client.get("/api/" + url).status_code == 401
         assert client.post("/api/" + url, json={}).status_code == 401
@@ -88,6 +97,32 @@ def test_https(tmp_path):
     db.close()
 
 
+def test_unavailable_and_restored(page, tmp_path):
+    app = create_app(directory=tmp_path)
+    db = household.connect(app.config["DATABASE"])
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(
+            household.invite(db, "test", "manager")
+        )
+        page.route("**/api/members", lambda r: r.abort())
+        page.get_by_text("Sign in", exact=True).click()
+        page.get_by_role("button", name="Sign out", exact=True).wait_for()
+        page.unroute("**/api/members")
+        page.get_by_text("Verify session", exact=True).click()
+        expect(page.locator("main")).to_be_visible()
+        page.evaluate(
+            "window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))"
+        )
+        expect(page.locator("main")).not_to_be_visible()
+        household.revoke(db, "test")
+        page.evaluate(
+            "window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))"
+        )
+        expect(page.locator("#signin")).to_be_visible()
+    db.close()
+
+
 def test_expired_session(page, tmp_path):
     app = create_app(directory=tmp_path)
     db = household.connect(app.config["DATABASE"])
@@ -98,7 +133,7 @@ def test_expired_session(page, tmp_path):
             household.invite(db, "temp", "manager")
         )
         page.get_by_text("Sign in", exact=True).click()
-        page.get_by_text("Sign out", exact=True).wait_for()
+        page.get_by_role("button", name="Sign out", exact=True).wait_for()
         page.clock.fast_forward(8 * 86400000)
         expect(page.locator("#signin")).to_be_visible()
     db.close()
@@ -139,7 +174,7 @@ def test_sign_in(page, tmp_path):
         expect(peer.get_by_text("Session unverified", exact=False)).to_be_visible()
         peer.get_by_text("Verify session").click()
         expect(peer.locator("#members")).to_contain_text("Private example")
-        page.get_by_text("Sign out", exact=True).click()
+        page.get_by_role("button", name="Sign out", exact=True).click()
         expect(peer.locator("#signin")).to_be_visible()
         expect(peer.locator("#members")).to_be_empty()
         peer.close()
