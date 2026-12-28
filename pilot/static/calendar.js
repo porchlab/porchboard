@@ -115,7 +115,7 @@ function renew(settings, requestedAt) {
   return true;
 }
 
-let loading = false;
+let loading = false, verifyAfterLoad = false;
 async function load(date) {
   loading = true;
   if (locked) {
@@ -149,6 +149,16 @@ async function load(date) {
       api('members'), api('events?start='+start+'&end='+add(start, count))
     ]);
     if (token !== generation) return;
+    if (verifyAfterLoad && !settings.fictional) {
+      verifyAfterLoad = false;
+      const started = Date.now();
+      const current = await api('settings');
+      if (token !== generation || !renew(current, started)) return;
+      if (current.timezone !== settings.timezone || current.role !== settings.role) {
+        lockCalendar();
+        return;
+      }
+    }
     locked = false;
     activeZone = settings.timezone;
     $('#zoneWarning').textContent = zoneWarning;
@@ -173,7 +183,13 @@ async function load(date) {
     if (token !== generation) return;
     lockCalendar(true);
   } finally {
-    if (token === generation) loading = false;
+    if (token === generation) {
+      loading = false;
+      if (verifyAfterLoad) {
+        verifyAfterLoad = false;
+        void checkSession();
+      }
+    }
   }
 }
 
@@ -203,7 +219,7 @@ let memberSubmission;
 
 function clearCalendar(error) {
     generation++;
-    loading = false;
+    loading = verifyAfterLoad = false;
     sessionVersion++;
     locked = false;
     if (error.status === 401) {
@@ -362,7 +378,11 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
   };
 }
 async function checkSession() {
-  if (loading) return;
+  if (loading) {
+    if (!$('main').hidden && !$('#account').hidden && Date.now() >= validUntil) return lockCalendar();
+    verifyAfterLoad = true;
+    return;
+  }
   if (locked) {
     // A 401 returns to sign-in. Success alone must never uncover the calendar.
     const version = sessionVersion;
