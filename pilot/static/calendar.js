@@ -159,7 +159,7 @@ async function load(date) {
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
       if (current.timezone !== settings.timezone || current.role !== settings.role) {
-        return load(focus);
+        return load(date);
       }
     }
     locked = false;
@@ -413,5 +413,5 @@ window.addEventListener('pagehide', () => clearCalendar({}));
 window.addEventListener('pageshow', e => { if (e.persisted) load(); });
 window.addEventListener('focus', checkSession);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
-setInterval(() => { if (!loading) void checkSession(); }, 30000);
+setInterval(checkSession, 30000);
 load();
