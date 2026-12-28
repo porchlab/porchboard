@@ -44,3 +44,33 @@ Compose serves the page through Nginx with a read-only file mount and listens on
 Before publishing, test a busy six-row month, overlapping Week entries and a narrow Agenda. Try both themes and rotate the display preview. Create, edit and delete a repeating event, refresh the tab, then reset the demo and confirm that the sample data returns. Check that edits make no requests to a backend.
 
 Use only invented names, places and routines in examples, screenshots and issue reports. Keep credentials, private deployment settings and household exports out of the repository.
+
+## Private pilot
+
+From a checkout with [uv](https://docs.astral.sh/uv/) installed, run
+`uv run --locked python -m pilot` and open http://127.0.0.1:8090/.
+The same loopback service serves editable HTML, CSS and JavaScript from
+`pilot/static/` and a JSON API from `pilot/`. Restart for Python changes,
+reload for client changes. The regular app starts signed out.
+
+For an isolated, disposable test calendar, stop the server and start it with
+`uv run --locked python -m pilot --fictional`. Anyone with access to that
+local process can edit its in-memory data. Use invented entries only.
+This switch is server-side and never enabled by a URL or connection failure.
+Only publish `demo/` to Pages. Keep configuration, secrets, databases and
+exports outside this checkout, for example under `~/.local/share/porchboard/`.
+
+The browser's `api()` reads `/api/settings`, `/api/members` and
+`/api/events?start=YYYY-MM-DD&end=YYYY-MM-DD` (overlap with a half-open
+household date range of up to 62 days). POST JSON to `/api/events` with
+a title and local start/end timestamps in the fictional mode.
+
+Run the checks from the repository root. Browser tests use Chromium and
+disposable services. Set DEMO_URL to a local Compose URL to test that copy.
+
+```sh
+uv run --locked playwright install chromium
+uv run --locked python -m pytest -q
+uv run --locked ruff check pilot tests
+uv run --locked ruff format --check pilot tests
+```
