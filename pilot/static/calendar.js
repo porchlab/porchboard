@@ -107,7 +107,8 @@ async function load(date) {
     locked = false;
     sessionVersion++;
     clearTimeout(expiryTimer);
-    expiresAt = validUntil = undefined;
+    // Keep the known expiry as a fallback if verification cannot reach the server.
+    validUntil = undefined;
   }
   const requestedAt = Date.now();
   focus = date || today;
