@@ -1,0 +1,7 @@
+services:
+  porchboard:
+    image: nginx:stable-alpine
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./demo/index.html:/usr/share/nginx/html/index.html:ro
