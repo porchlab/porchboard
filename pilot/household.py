@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from flask import abort, g, jsonify, request
 
@@ -153,6 +153,10 @@ def install(app, directory, secure):
             zone = payload().get("timezone")
             try:
                 if not isinstance(zone, str) or len(zone) > 100:
+                    abort(400)
+                if zone not in available_timezones() or (
+                    zone != "UTC" and "/" not in zone
+                ):
                     abort(400)
                 ZoneInfo(zone)
             except (ZoneInfoNotFoundError, ValueError, OSError):

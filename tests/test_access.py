@@ -60,6 +60,34 @@ def test_access(tmp_path):
     db.close()
 
 
+def test_https(tmp_path):
+    app = create_app(directory=tmp_path, secure=True)
+    db = household.connect(app.config["DATABASE"])
+    code = household.invite(db, "secure", "manager")
+    client = app.test_client()
+    result = client.post(
+        "/api/session",
+        base_url="https://localhost",
+        headers={"X-PorchBoard": "1"},
+        json={"code": code},
+    )
+    assert "__Host-porch=" in result.headers["Set-Cookie"]
+    assert all(
+        flag in result.headers["Set-Cookie"]
+        for flag in ("Secure", "HttpOnly", "SameSite=Strict")
+    )
+    assert (
+        client.put(
+            "/api/settings",
+            base_url="https://localhost",
+            headers={"X-PorchBoard": "1"},
+            json={"timezone": "posix/Europe/London"},
+        ).status_code
+        == 400
+    )
+    db.close()
+
+
 def test_sign_in(page, tmp_path):
     app = create_app(directory=tmp_path)
     db = household.connect(app.config["DATABASE"])
@@ -73,6 +101,16 @@ def test_sign_in(page, tmp_path):
         page.get_by_label("Member name").fill("Private example")
         page.get_by_text("Add member").click()
         expect(page.locator("#members")).to_contain_text("Private example")
+        page.get_by_label("Member name").fill("Draft")
+        other = login(app, code)
+        other.put("/api/settings", json={"timezone": "Asia/Tokyo"})
+        other.post(
+            "/api/members", json={"name": "Changed elsewhere", "color": "#123456"}
+        )
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#members")).to_contain_text("Changed elsewhere")
+        expect(page.locator("#source")).to_contain_text("Asia/Tokyo")
+        expect(page.get_by_label("Member name")).to_have_value("Draft")
         page.get_by_text("Sign out", exact=True).click()
         page.get_by_text("Sign in", exact=True).wait_for()
         expect(page.locator("body")).not_to_contain_text("Private example")

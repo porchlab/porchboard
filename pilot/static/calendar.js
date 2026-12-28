@@ -30,7 +30,7 @@ export function button(label, action, style = '') {
 const day = iso => new Date(iso + 'T00:00:00Z');
 const add = (iso, n) => new Date(+day(iso) + 86400000*n).toISOString().slice(0,10);
 const format = (iso, options) => day(iso).toLocaleDateString('en-US', {timeZone:'UTC', ...options});
-let focus, today, members, events, generation = 0;
+let activeZone, focus, today, members, events, generation = 0;
 const view = $('#view');
 if (innerWidth >= 760) view.value = 'Month';
 
@@ -76,7 +76,14 @@ async function load(date) {
   try {
     const settings = await api('settings');
     if (token !== generation) return;
-    today = new Date().toLocaleDateString('sv-SE', {timeZone:settings.timezone});
+    activeZone = settings.timezone;
+    try {
+      today = new Date().toLocaleDateString('sv-SE', {timeZone:activeZone});
+    } catch {
+      // Keep manager settings reachable even on devices with older time zone data.
+      today = new Date().toISOString().slice(0,10);
+      $('#setupError').textContent = 'Time zone unavailable on this device. Choose another zone or update this browser.';
+    }
     focus = date || today;
     const [start, count] = range();
     const [people, schedule] = await Promise.all([
@@ -106,7 +113,7 @@ async function load(date) {
 function clearCalendar(error) {
     generation++;
     $('main').hidden = true;
-    focus = today = undefined;
+    focus = today = activeZone = undefined;
     $('#manage').open = false;
     for (const f of document.forms) f.reset();
     for (const id of ['#role','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
@@ -189,7 +196,10 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
     e.preventDefault();
     $('#setupError').textContent = '';
     try {
+      if (id === 'zone') new Intl.DateTimeFormat('en', {timeZone: target.elements.timezone.value});
+      const token = generation;
       await api(path,method,Object.fromEntries(new FormData(target)));
+      if (token !== generation) return;
       if (id === 'member') target.reset();
       await load(focus);
     } catch (err) {
@@ -199,7 +209,13 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
 }
 async function checkSession() {
   if (!$('main').hidden && !$('#account').hidden) {
-    try { await api('settings'); } catch { /* api clears an invalid session */ }
+    const token = generation;
+    try {
+      const [settings, people] = await Promise.all([api('settings'), api('members')]);
+      if (token !== generation) return;
+      if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
+          JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
+    } catch { /* api clears an invalid session */ }
   }
 }
 window.addEventListener('pageshow', checkSession);

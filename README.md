@@ -102,5 +102,7 @@ credentials in the sign-in form.
 
 Sessions expire after seven days and are checked on API access, window focus
 and at 30-second intervals. Sign out on shared devices. The local HTTP command
-is for loopback development only. Use secure cookies and HTTPS for deployment.
+is for loopback development only. For a private HTTPS reverse proxy, start with
+`uv run --locked python -m pilot --secure` to require Secure, host-only cookies.
+Never expose the HTTP listener directly.
 Device navigation and filters stay in browser memory.

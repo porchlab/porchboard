@@ -6,6 +6,9 @@ from . import create_app, household
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--fictional", action="store_true")
+parser.add_argument(
+    "--secure", action="store_true", help="Require HTTPS session cookies"
+)
 commands = parser.add_subparsers(dest="command")
 invite = commands.add_parser("invite")
 invite.add_argument("label")
@@ -22,4 +25,8 @@ if args.command:
         parser.error("Unknown invitation")
     db.close()
 else:
-    serve(create_app(fictional=args.fictional), host="127.0.0.1", port=8090)
+    serve(
+        create_app(fictional=args.fictional, secure=args.secure),
+        host="127.0.0.1",
+        port=8090,
+    )
