@@ -20,10 +20,7 @@ async function requestJSON(path, method, body, session, signal) {
   });
   if (response.status === 401) {
     const error = Object.assign(new Error('Signed out'), {status:401});
-    if (session === sessionVersion) {
-      clearCalendar(error);
-
-    }
+    if (session === sessionVersion && !(path === 'session' && method === 'DELETE')) clearCalendar(error);
     throw error;
   }
   const value = await response.json();
@@ -113,6 +110,7 @@ async function load(date) {
   try {
     const settings = await api('settings');
     if (token !== generation) return;
+    if (!renew(settings, requestedAt)) return;
     let zoneWarning = '';
     try {
       today = new Date().toLocaleDateString('sv-SE', {timeZone:settings.timezone});
@@ -127,7 +125,6 @@ async function load(date) {
       api('members'), api('events?start='+start+'&end='+add(start, count))
     ]);
     if (token !== generation) return;
-    if (!renew(settings, requestedAt)) return;
     activeZone = settings.timezone;
     $('#zoneWarning').textContent = zoneWarning;
     members = people;
@@ -179,8 +176,10 @@ let memberSubmission;
 function clearCalendar(error) {
     generation++;
     sessionVersion++;
-    memberSubmission = undefined;
-    if (error.status === 401) expiresAt = undefined;
+    if (error.status === 401) {
+      memberSubmission = undefined;
+      expiresAt = undefined;
+    }
     clearTimeout(expiryTimer);
     zoneEdited = false;
     $('main').hidden = true;
@@ -255,7 +254,7 @@ $('#signin').onsubmit = async e => {
       if (version !== sessionVersion) return;
       await api('session','POST',{code});
       if (version !== sessionVersion) {
-        await api('session','DELETE');
+        await api('session','DELETE').catch(error => { if (error.status !== 401) throw error; });
         return;
       }
     });
@@ -273,9 +272,12 @@ $('#signout').onclick = async () => {
   let state = 'done';
   try {
     // Start keepalive immediately, even when another tab is signing in.
-    // A superseded POST also removes its own session before releasing the lock.
-    await api('session','DELETE');
-    await withSessionLock(() => undefined);
+    // Confirm the final cookie under the lock even if the old one was revoked.
+    const immediate = api('session','DELETE').catch(() => {});
+    await withSessionLock(async () => {
+      await immediate;
+      await api('session','DELETE');
+    });
   } catch (err) {
     if (err.status !== 401) state = 'failed';
   }
@@ -295,11 +297,8 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
       const token = sessionVersion;
       const values = Object.fromEntries(new FormData(target));
       if (id === 'member') {
-        const fingerprint = JSON.stringify(values);
-        if (memberSubmission?.fingerprint !== fingerprint) {
-          memberSubmission = {fingerprint, id:crypto.randomUUID()};
-        }
-        values.submission = memberSubmission.id;
+        memberSubmission ??= crypto.randomUUID();
+        values.submission = memberSubmission;
       }
       for (const input of target.querySelectorAll('input')) input.disabled = true;
       await api(path,method,values);
@@ -308,7 +307,11 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
       else zoneEdited = false;
       await load(focus);
     } catch (err) {
-      if (err.status !== 401) $('#setupError').textContent = 'Could not update settings. Check the values and access.';
+      if (err.status === 409 && id === 'member') {
+        memberSubmission = undefined;
+        $('#setupError').textContent = 'The previous member was already added. Review the list before adding another.';
+        await load(focus);
+      } else if (err.status !== 401) $('#setupError').textContent = 'Could not update settings. Check the values and access.';
     } finally {
       for (const field of target.elements) field.disabled = false;
     }
