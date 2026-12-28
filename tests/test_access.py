@@ -148,6 +148,29 @@ def test_unavailable_and_restored(page, tmp_path):
     db.close()
 
 
+def test_rejected_code_with_shared_cookie(page, tmp_path):
+    app = create_app(directory=tmp_path)
+    db = household.connect(app.config["DATABASE"])
+    with serve(app) as url:
+        peer = page.context.new_page()
+        peer.goto(url)
+        peer.get_by_label("Household access code").wait_for()
+        page.goto(url)
+        page.get_by_label("Household access code").fill(
+            household.invite(db, "one", "manager")
+        )
+        page.get_by_text("Sign in", exact=True).click()
+        expect(page.locator("main")).to_be_visible()
+        peer.get_by_label("Household access code").fill("invalid")
+        peer.get_by_text("Sign in", exact=True).click()
+        expect(peer.locator("#status")).to_contain_text("Another session is active")
+        expect(peer.locator("main")).not_to_be_visible()
+        peer.get_by_role("button", name="Sign out", exact=True).click()
+        expect(page.locator("#signin")).to_be_visible()
+        peer.close()
+    db.close()
+
+
 def test_expired_session(page, tmp_path):
     app = create_app(directory=tmp_path)
     db = household.connect(app.config["DATABASE"])

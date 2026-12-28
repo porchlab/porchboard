@@ -261,8 +261,18 @@ $('#signin').onsubmit = async e => {
     if (version === sessionVersion) await load();
   } catch (err) {
     if (version !== sessionVersion) return;
-    if (err.status === 401) status.textContent = 'Signed out. Check your access code.';
-    else lockCalendar(true);
+    if (err.status !== 401) return lockCalendar(true);
+    // A different tab may have obtained a valid cookie since this form opened.
+    try {
+      const settings = await api('settings');
+      if (version !== sessionVersion) return;
+      expiresAt = Date.now() + settings.remaining * 1000;
+      lockCalendar();
+      status.prepend('Code rejected. Another session is active in this browser. ');
+    } catch (check) {
+      if (version === sessionVersion) lockCalendar(true);
+      else if (check.status === 401 && !$('#signin').hidden) status.textContent = 'Check your access code.';
+    }
   } finally {
     submit.disabled = false;
   }
