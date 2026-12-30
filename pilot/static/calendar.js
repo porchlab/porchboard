@@ -144,7 +144,12 @@ function render() {
   $('#empty').textContent = total || incomplete ? '' : 'No events in this view.';
 }
 
-const clearSharing = sharing(api, button, () => load(focus), () => members);
+const clearSharing = sharing(api, button, (revision, mutated) => {
+  if (mutated || displayed?.revision !== revision) {
+    invalidateSchedule();
+    return load(focus);
+  }
+}, () => members);
 function hideManager() {
   $('#manage').hidden = true;
   $('#manage').open = false;

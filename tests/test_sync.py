@@ -424,3 +424,56 @@ def test_scoped_discovery_diagnostics(tmp_path, monkeypatch):
         )
         body += f"<d:error><d:{reason}/></d:error>"
         assert not client.get(SCHEDULE).json["events"]
+
+
+def test_explicit_read_denial_in_optional_property(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            row = response(
+                "/home/green/", "<d:resourcetype><c:calendar/></d:resourcetype>"
+            )
+            return multi(
+                row.replace(
+                    "</d:response>",
+                    "<d:propstat><d:prop><d:current-user-privilege-set/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status><d:error><d:need-privileges><d:resource><d:href>/home/green/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:propstat></d:response>",
+                )
+            )
+        return server.exchange(url, method, *args)
+
+    server.failures["green"] = 503
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == 2 and all(
+        e["calendar"] == "School" for e in result["events"]
+    )
+
+
+def test_manager_check_sharing_invalidates_schedule(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    _, app, owner, _ = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        expect(page.locator(".event")).to_have_count(4)
+        page.locator("summary").click()
+        expect(page.locator("#providerStatus")).to_contain_text("2 shared")
+        manager.delete(
+            ENDPOINT, json={"revision": manager.get(ENDPOINT).json["revision"]}
+        )
+        page.locator("#checkSharing").click()
+        expect(page.locator("#setup")).to_contain_text("No calendars shared")
+        expect(page.locator(".event")).to_have_count(0)
+        expect(page.locator("#upcoming button")).to_have_count(0)

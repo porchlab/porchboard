@@ -96,7 +96,7 @@ export function sharing(api, button, changed, people) {
       const result = await api('connection'+path, method, data);
       if (token !== sequence) return;
       render(result);
-      if (method !== 'GET') await changed();
+      await changed(result.revision, method !== 'GET');
     } catch (error) {
       if (token !== sequence) return;
       if (error.status === 409) {

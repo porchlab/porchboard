@@ -275,8 +275,19 @@ class Client:
                     D + "prop/" + D + "current-user-privilege-set"
                 )
             ]
-            denied = bool(codes & {"401", "403", "404", "410"}) or any(
-                not rights.intersection({D + "read", D + "all"}) for rights in grants
+            # Failure to inspect an optional property need not deny access.
+            # A missing DAV:read grant explicitly named in any diagnostic does.
+            missing_read = any(
+                error.find(".//" + D + "need-privileges//" + D + "read") is not None
+                for error in row.iter(D + "error")
+            )
+            denied = (
+                missing_read
+                or bool(codes & {"401", "403", "404", "410"})
+                or any(
+                    not rights.intersection({D + "read", D + "all"})
+                    for rights in grants
+                )
             )
             links = row.findall(D + "href")
             if (
