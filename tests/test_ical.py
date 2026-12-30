@@ -85,3 +85,47 @@ def test_cancelled_slot_without_start():
     r = read(raw)
     assert len(r.between(date(2026, 3, 1), date(2026, 4, 10))) == 4
     assert not r.between(date(2026, 3, 29), date(2026, 3, 30))
+
+
+def test_elapsed_duration():
+    raw = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    raw = raw.replace(b"T090000", b"T003000").replace(b"T100000", b"T033000")
+    (row,) = read(raw).between(date(2026, 3, 8), date(2026, 3, 9))
+    assert row["end"] == "2026-03-08T04:30:00"
+
+
+def test_protected_fields_and_limits():
+    raw = fixture("alarm").replace(b"TRIGGER:-PT20M", b"TRIGGER:-PT24H")
+    assert b"TRIGGER:-PT24H" in read(raw).rewrite("Renamed")
+    with pytest.raises(ValueError, match="frequency"):
+        read(fixture("weekly").replace(b"WEEKLY;COUNT=6", b"SECONDLY")).between(
+            date(2026, 3, 1), date(2026, 3, 2)
+        )
+
+
+def test_mapped_dates_in_editor(page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    from pilot import create_app
+
+    app = create_app(fictional=True)
+    app.extensions["fixture_resources"].update(
+        holiday=fixture("holiday"), workshop=fixture("weekly")
+    )
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-01T12:00:00Z")
+        page.goto(url)
+        expect(
+            page.locator(".event").filter(has_text="Lantern festival")
+        ).to_have_count(3)
+        page.get_by_text("Moved workshop", exact=False).click()
+        expect(page.get_by_label("Event title")).to_be_disabled()
+        expect(page.locator("dialog [role=alert]")).to_contain_text("exceptions")
+        page.locator("#cancel").click()
+        page.get_by_text("Lantern festival", exact=False).first.click()
+        page.get_by_label("Event title").fill("Paper lanterns")
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.locator(".event").filter(has_text="Paper lanterns")).to_have_count(
+            3
+        )

@@ -51,15 +51,25 @@ def create_app(*, fictional=False, directory=None, secure=False):
 
 
 def install_fixture(app):
-    today = datetime.now(UTC).date().isoformat()
-    events = [
-        dict(
-            title="Observatory visit",
-            start=today + "T14:00",
-            end=today + "T15:00",
-            member_ids=[1],
-        )
-    ]
+    from threading import Lock
+    from uuid import uuid4
+
+    from .ical import Resource, new_event
+
+    today = datetime.now(UTC).date()
+    sample = new_event(
+        "observatory@example.invalid",
+        "Observatory visit",
+        datetime.combine(today, datetime.min.time()).replace(hour=14),
+        datetime.combine(today, datetime.min.time()).replace(hour=15),
+    )
+    resources = app.extensions["fixture_resources"] = {"example": sample}
+    lock = Lock()
+
+    def mapped(key, raw):
+        from hashlib import sha256
+
+        return Resource(raw, "fictional", key, sha256(raw).hexdigest(), "UTC")
 
     @app.get("/api/settings")
     def settings():
@@ -72,35 +82,55 @@ def install_fixture(app):
     @app.get("/api/events")
     def read():
         start, end = interval()
-        return dict(
-            events=[
-                event
-                for event in events
-                if event["start"] < end.isoformat()
-                and event["end"] > start.isoformat() + "T00:00"
-            ]
-        )
+        with lock:
+            snapshot = resources.copy()
+        try:
+            return dict(
+                events=[
+                    dict(row, member_ids=[1])
+                    for key, raw in snapshot.items()
+                    for row in mapped(key, raw).between(start, end)
+                ]
+            )
+        except ValueError:
+            return {"error": "Unsupported calendar resource or recurrence."}, 422
 
-    @app.post("/api/events")
+    @app.route("/api/events", methods=["POST", "PUT"])
     def save():
-        data = request.get_json()
+        data = household.payload()
         try:
             title = data["title"].strip()
-            start, end = [datetime.fromisoformat(data[k]) for k in ("start", "end")]
+            parser = (
+                date.fromisoformat if data.get("all_day") else datetime.fromisoformat
+            )
+            start, end = [parser(data[k]) for k in ("start", "end")]
             if (
-                not title
-                or len(title) > 180
+                not 0 < len(title) <= 180
                 or end <= start
-                or any(t.tzinfo or t.second or t.microsecond for t in (start, end))
+                or any(
+                    isinstance(t, datetime) and (t.tzinfo or t.second or t.microsecond)
+                    for t in (start, end)
+                )
             ):
                 abort(400)
+            with lock:
+                if request.method == "PUT":
+                    key = data["resource"]
+                    if key not in resources:
+                        abort(404)
+                    resource = mapped(key, resources[key])
+                    if data.get("version") != resource.identity["version"]:
+                        abort(409)
+                    if (
+                        resource.reason
+                        or resource.series
+                        and data.get("whole_series") is not True
+                    ):
+                        abort(403)
+                    resources[key] = resource.rewrite(title, start, end)
+                    return {"ok": True}
+                key = str(uuid4())
+                resources[key] = new_event(key, title, start, end)
+                return {"ok": True}, 201
         except (ValueError, TypeError, AttributeError, KeyError):
             abort(400)
-        event = dict(
-            title=title,
-            start=start.isoformat(timespec="minutes"),
-            end=end.isoformat(timespec="minutes"),
-            member_ids=[1],
-        )
-        events.append(event)
-        return event, 201

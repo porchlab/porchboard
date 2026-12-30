@@ -80,7 +80,8 @@ function render() {
   }));
   for (let i=0; i<count; i++) {
     const date = add(start, i);
-    const rows = events.filter(e => e.start < add(date, 1) && e.end > date+'T00:00');
+    const rows = events.filter(e => e.start < add(date, 1) &&
+      (e.end > date+'T00:00:00' || (e.start === e.end && e.start.startsWith(date))));
     const cell = document.createElement('section');
     if (date === today) cell.className = 'today';
     const label = format(date, {weekday:'short', day:'numeric', month:'short'});
@@ -90,9 +91,8 @@ function render() {
     }, 'date');
     cell.append(link);
     for (const item of rows) {
-      const entry = document.createElement('div');
-      entry.className = 'event';
-      entry.textContent = (item.start.slice(0,10) < date ? 'Continues' : item.start.slice(11,16)) + ' ' + item.title;
+      const when = item.all_day ? 'All day' : item.start.slice(0,10) < date ? 'Continues' : item.start.slice(11,16);
+      const entry = button(when + ' ' + (item.title || 'Untitled'), () => openEditor(item), 'event');
       cell.append(entry);
     }
     days.append(cell);
@@ -235,6 +235,7 @@ function clearCalendar(error) {
     for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
     $('#signin').hidden = error.status !== 401;
     dialog.close();
+    editing = null;
     form.reset();
     events = members = [];
     $('#days').replaceChildren();
@@ -253,24 +254,39 @@ $('#previous').onclick = () => move(-1);
 $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
 view.onchange = () => load(focus);
-$('#create').onclick = () => {
+let editing;
+function openEditor(item) {
+  editing = item;
   form.reset();
-  form.elements.start.value = focus+'T09:00';
-  form.elements.end.value = focus+'T10:00';
-  $('dialog form p').textContent = '';
+  const fields = item?.editor || item;
+  const readOnly = !!item && (!item.editor || !!item.reason);
+  $('dialog h2').textContent = readOnly ? 'Event details' : item?.series ? 'Edit whole series' : item ? 'Edit event' : 'New event';
+  form.elements.title.value = fields?.title || '';
+  for (const key of ['start','end']) {
+    const field = form.elements[key];
+    field.type = fields?.all_day ? 'date' : 'datetime-local';
+    field.value = fields ? fields[key].slice(0,fields.all_day ? 10 : 19) : focus+(key==='start'?'T09:00':'T10:00');
+    field.disabled = readOnly;
+  }
+  form.elements.title.disabled = readOnly;
+  $('dialog .primary').hidden = readOnly;
+  $('dialog form p').textContent = item?.reason || (fields?.all_day ? 'All day. End is the first day after the event.' : '');
   dialog.showModal();
-};
+}
+$('#create').onclick = () => openEditor(null);
 $('#cancel').onclick = () => dialog.close();
 let saving = false;
 dialog.oncancel = e => { if (saving) e.preventDefault(); };
 form.onsubmit = async e => {
   e.preventDefault();
-  if (saving) return;
+  if (saving || (editing && (!editing.editor || editing.reason))) return;
   saving = true;
   const draft = Object.fromEntries(new FormData(form));
+  if (editing) Object.assign(draft, {resource:editing.resource, version:editing.version,
+    all_day:editing.all_day, whole_series:editing.series});
   for (const field of form.elements) field.disabled = true;
   try {
-    await api('events', 'POST', draft);
+    await api('events', editing ? 'PUT' : 'POST', draft);
     dialog.close();
     await load(draft.start.slice(0,10));
   } catch (error) {

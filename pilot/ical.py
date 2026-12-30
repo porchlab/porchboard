@@ -1,10 +1,12 @@
 """CalDAV stores a series and all its overrides in one resource (RFC 5545)."""
 
-from datetime import UTC, date, datetime, time
+import re
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import recurring_ical_events
 from icalendar import Calendar
+from icalendar.parser import Contentline
 
 
 def wall(value, zone):
@@ -63,9 +65,63 @@ def unsafe(event, zone):
     return ""
 
 
+def patch_fields(raw, event, keys):
+    """Replace edited VEVENT fields without serializing alarms and unknown properties."""
+    replacements = {}
+    for name in keys:
+        prop = event[name]
+        replacements[name] = Contentline.from_parts(name, prop.params, prop).to_ical()
+    lines = []
+    for line in raw.replace(b"\r\n", b"\n").rstrip(b"\n").split(b"\n"):
+        if line.startswith((b" ", b"\t")) and lines:
+            lines[-1] += b"\r\n" + line
+        else:
+            lines.append(line)
+    output = []
+    depth = 0
+    for line in lines:
+        unfolded = re.sub(rb"\r\n[ \t]", b"", line)
+        key = re.split(b"[;:]", unfolded, 1)[0].upper().decode("ascii")
+        if unfolded.upper() == b"BEGIN:VEVENT":
+            depth = 1
+        elif depth and key == "BEGIN":
+            depth += 1
+        elif depth and key == "END":
+            depth -= 1
+            if depth == 0:
+                output.extend(replacements.values())
+                replacements.clear()
+        elif depth == 1 and key in replacements:
+            continue
+        output.append(line)
+    if depth or replacements:
+        raise ValueError("Cannot safely update this resource")
+    return b"\r\n".join(output) + b"\r\n"
+
+
+def bounded(calendar, stop):
+    for event in calendar.walk("VEVENT"):
+        for rule in event.get("RRULE"), event.get("EXRULE"):
+            if not rule:
+                continue
+            if isinstance(rule, list) or rule.get("FREQ", [""])[0] not in {
+                "DAILY",
+                "WEEKLY",
+                "MONTHLY",
+                "YEARLY",
+            }:
+                raise ValueError("Unsupported recurrence frequency")
+            if any(
+                len(rule.get(k, [])) > 1 for k in ("BYSECOND", "BYMINUTE", "BYHOUR")
+            ):
+                raise ValueError("Recurrence too dense")
+            if rule.get("INTERVAL", [1])[0] < 1 or (stop.year - event.start.year) > 120:
+                raise ValueError("Recurrence outside supported limits")
+
+
 class Resource:
     def __init__(self, raw, source, href, version, timezone):
-        self.raw = raw
+        self.raw = raw.encode() if isinstance(raw, str) else raw
         self.zone = ZoneInfo(timezone)
         self.identity = {"source": source, "resource": href, "version": version}
         self.calendar = Calendar.from_ical(raw)
@@ -117,16 +173,43 @@ class Resource:
         if self.cancelled:
             return []
         start, end = (datetime.combine(d, time.min, self.zone) for d in (first, stop))
+        bounded(self.calendar, stop)
         results = []
-        for e in recurring_ical_events.of(self.calendar).between(start, end):
+        overrides = {
+            e["RECURRENCE-ID"].dt
+            for e in self.calendar.walk("VEVENT")
+            if "RECURRENCE-ID" in e
+        }
+        exact = None
+        master = self.master
+        if (
+            "RRULE" in master
+            and "DTEND" in master
+            and isinstance(master.start, datetime)
+            and master.start.tzinfo
+        ):
+            exact = master.end.astimezone(UTC) - master.start.astimezone(UTC)
+        # Include starts whose elapsed duration extends past the nominal local end.
+        lower = start - timedelta(days=1) if exact else start
+        for e in recurring_ical_events.of(self.calendar).between(lower, end):
             if str(e.get("STATUS", "")).upper() == "CANCELLED":
                 continue
+            original = e.get("RECURRENCE-ID")
+            finish = e.end
+            if (
+                exact
+                and original
+                and original.dt not in overrides
+                and isinstance(e.start, datetime)
+                and e.start.tzinfo
+            ):
+                finish = (e.start.astimezone(UTC) + exact).astimezone(self.zone)
             # Compare instants for zoned events. Floating times and dates use the household zone.
             a, b = (
                 v
                 if isinstance(v, datetime) and v.tzinfo
                 else wall(v, self.zone).replace(tzinfo=self.zone)
-                for v in (e.start, e.end)
+                for v in (e.start, finish)
             )
             if (
                 a.timestamp() >= end.timestamp()
@@ -136,11 +219,12 @@ class Resource:
                 )
             ):
                 continue
-            original = e.get("RECURRENCE-ID")
+            fields = self.fields(e)
+            fields["end"] = stamp(finish, self.zone)
             results.append(
                 dict(
                     **self.identity,
-                    **self.fields(e),
+                    **fields,
                     uid=self.uid,
                     series=self.series,
                     recurrence_id=original.dt.isoformat()
@@ -160,7 +244,9 @@ class Resource:
             raise ValueError("Enter a title")
         cal = Calendar.from_ical(self.raw)
         event = cal.walk("VEVENT")[0]
+        keys = ["DTSTAMP"]
         if title != str(event.get("SUMMARY", "")):
+            keys.append("SUMMARY")
             params = getattr(event.get("SUMMARY"), "params", {})
             event.pop("SUMMARY", None)
             event.add("SUMMARY", title, parameters=params)
@@ -180,8 +266,27 @@ class Resource:
                         raise ValueError("Use local times to the minute")
                     if previous.dt.tzinfo:
                         local = in_zone(local, self.zone).astimezone(previous.dt.tzinfo)
+                keys.append(key)
                 del event[key]
                 event.add(key, local, parameters=previous.params)
         event.pop("DTSTAMP", None)
         event.add("DTSTAMP", datetime.now(UTC))
-        return cal.to_ical()
+        return patch_fields(self.raw, event, keys)
+
+
+def new_event(uid, title, start, end, weekly=False):
+    from icalendar import Event
+
+    cal = Calendar()
+    cal.add("version", "2.0")
+    cal.add("prodid", "-//PorchBoard//Pilot//EN")
+    event = Event()
+    event.add("uid", uid)
+    event.add("dtstamp", datetime.now(UTC))
+    event.add("summary", title)
+    event.add("dtstart", start)
+    event.add("dtend", end)
+    if weekly:
+        event.add("rrule", {"FREQ": "WEEKLY"})
+    cal.add_component(event)
+    return cal.to_ical()

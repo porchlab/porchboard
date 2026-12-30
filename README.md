@@ -118,3 +118,9 @@ occurrence dates. The adapter preserves unsupported properties when rewriting
 the title or interval of a simple event or weekly master. Invitations, series
 exceptions and unsupported rewrites carry a view-only reason. Keep original
 payloads server-side. Only invented ICS files belong in `tests/fixtures/`.
+
+The fictional mode uses the same mapping for its editable in-memory resources.
+The private household has no provider until connected. The adapter rejects
+sub-daily expansion, multiple times per day and recurrence starts more than
+120 calendar years before the query end. Report unsupported calendars as
+unavailable and keep the last successful range.
