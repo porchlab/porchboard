@@ -33,7 +33,9 @@ def provider():
 
 def client_for(row):
     try:
-        return caldav.Client(*json.loads(vault().decrypt(row["secret"])))
+        client = caldav.Client(*json.loads(vault().decrypt(row["secret"])))
+        client.known_lookups = set(json.loads(row["lookups"]))
+        return client
     except (InvalidToken, OSError, ValueError, TypeError):
         raise caldav.Reconnect from None
 
@@ -85,6 +87,11 @@ def reconcile_ids(client, identity, found, row):
         g.db.execute(
             "UPDATE provider SET canonical=? WHERE canonical IS NULL", (identity,)
         )
+        if not client.partial:
+            g.db.execute(
+                "UPDATE provider SET lookups=? WHERE attempt=?",
+                (json.dumps(sorted(client.known_lookups)), row["attempt"]),
+            )
         selected = {
             r["id"]: r["canonical"]
             for r in g.db.execute("SELECT id,canonical FROM shared")
@@ -314,9 +321,14 @@ def install(app):
             raise caldav.Unavailable from None
         with g.db:
             g.db.execute(
-                """INSERT INTO provider(singleton,account,secret,revision) VALUES(1,?,?,?)
-                ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,revision=excluded.revision""",
-                (identity, encrypted, secrets.token_hex(16)),
+                """INSERT INTO provider(singleton,account,secret,revision,lookups) VALUES(1,?,?,?,?)
+                ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,revision=excluded.revision,lookups=excluded.lookups""",
+                (
+                    identity,
+                    encrypted,
+                    secrets.token_hex(16),
+                    json.dumps(sorted(client.known_lookups)),
+                ),
             )
             result = status(found)
         return result

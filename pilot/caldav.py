@@ -188,6 +188,13 @@ def multistatus(data, discovery=None, *, report_url=None, lookup=None):
     if root.tag != D + "multistatus":
         raise Unavailable
     rows = root.findall(D + "response")
+    if discovery or lookup:
+        client, url = discovery or (lookup[2], lookup[0])
+        errors = root.findall(D + "error")
+        if error_condition(errors, scoped=True) == "denied":
+            raise Reconnect
+        for error in errors:
+            client.note_paths(error, url)
     if lookup:
         url, tag, client = lookup
         client.note_paths(root, url)
@@ -250,7 +257,7 @@ def multistatus(data, discovery=None, *, report_url=None, lookup=None):
     )
     if discovery is not None:
         # A bad sibling must not erase a confirmed denial on another row.
-        discovery.partial |= incomplete
+        discovery[0].partial |= incomplete
     elif incomplete or any(len(row.findall(D + "href")) != 1 for row in rows):
         raise Unavailable
     return rows
@@ -289,6 +296,7 @@ class Client:
         self.denied_paths = set()
         self.legacy_account = None
         self.lookup_paths = set()
+        self.known_lookups = set()
         self.partial = False
         self.deadline = time.monotonic() + 11
 
@@ -319,6 +327,7 @@ class Client:
             if (
                 path is None
                 or path in self.lookup_paths
+                or digest(path) in self.known_lookups
                 or path == urlsplit(url).path.rstrip("/") + "/"
             ):
                 raise Reconnect
@@ -345,6 +354,11 @@ class Client:
             body,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
+        self.lookup_paths.update(
+            urlsplit(p).path.rstrip("/") + "/" for p in (url, actual)
+        )
+        if self.lookup_paths & self.denied_paths:
+            raise Reconnect
         if code == 403:
             try:
                 error = ElementTree.fromstring(data, forbid_dtd=True)
@@ -370,7 +384,7 @@ class Client:
             raise Unavailable
         rows = multistatus(
             data,
-            self if depth else None,
+            (self, actual) if depth else None,
             lookup=(actual, lookup, self) if lookup else None,
         )
         if "content-range" in headers:
@@ -418,6 +432,7 @@ class Client:
             "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/><c:supported-calendar-component-set/>",
             1,
         )
+        self.apply_paths(account)
         if not rows:
             raise Unavailable
         found = {}
@@ -480,6 +495,7 @@ class Client:
                     missing_read = True
                 elif (
                     path in self.lookup_paths
+                    or digest(path) in self.known_lookups
                     or path == urlsplit(actual).path.rstrip("/") + "/"
                 ):
                     raise Reconnect
@@ -582,4 +598,5 @@ class Client:
         self.partial |= not home_ok
         for key in self.incomplete | self.denied:
             found.pop(key, None)
+        self.known_lookups = {digest(path) for path in self.lookup_paths}
         return account, found

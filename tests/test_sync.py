@@ -1237,7 +1237,18 @@ def test_early_scoped_denial_and_removal(tmp_path, monkeypatch, stage):
 
 
 @pytest.mark.parametrize(
-    "stage", ["root", "principal", "home", "named", "legacy", "stored"]
+    "stage",
+    [
+        "root",
+        "principal",
+        "home",
+        "named",
+        "legacy",
+        "stored",
+        "known_home",
+        "envelope",
+        "empty_envelope",
+    ],
 )
 def test_http_removals_and_principal_diagnostic(tmp_path, monkeypatch, stage):
     from pilot import caldav
@@ -1252,12 +1263,26 @@ def test_http_removals_and_principal_diagnostic(tmp_path, monkeypatch, stage):
         db.close()
 
     def wrapped(url, method, *args):
+        if stage.endswith("envelope") and url.endswith("/home/"):
+            from fake_dav import multi, response
+
+            home = (
+                response("/home/", "<d:resourcetype><d:collection/></d:resourcetype>")
+                if stage == "envelope"
+                else ""
+            )
+            return multi(
+                home
+                + "<d:error><d:need-privileges><d:resource><d:href>/home/green/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>"
+            )
         if url.endswith("/" + stage + "/"):
             return 404, {}, b""
         if url.endswith("/root/"):
-            path = "/home/green/" if stage == "legacy" else server.principal
+            path = {"legacy": "/home/green/", "known_home": "/home/"}.get(
+                stage, server.principal
+            )
             error = f'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>{path}</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>'.encode()
-            if stage in ("legacy", "stored"):
+            if stage in ("legacy", "stored", "known_home"):
                 return 403, {}, error
             if stage == "named":
                 code, headers, data = server.exchange(url, method, *args)
@@ -1270,5 +1295,7 @@ def test_http_removals_and_principal_diagnostic(tmp_path, monkeypatch, stage):
 
     monkeypatch.setattr(caldav, "exchange", wrapped)
     result = client.get(SCHEDULE).json
-    assert len(result["events"]) == (2 if stage == "legacy" else 0)
+    assert len(result["events"]) == (
+        2 if stage == "legacy" or stage.endswith("envelope") else 0
+    )
     assert result["attention"]
