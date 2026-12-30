@@ -795,3 +795,25 @@ def test_not_sent_and_definitive_rejection_can_retry(board, monkeypatch, failure
         }.get(failure, 503)
     assert client.post(EVENTS, json=data).status_code == 201
     assert len(server.mutations) == 1
+
+
+@pytest.mark.parametrize("deleting", [False, True])
+def test_remote_reschedule_after_eviction(tmp_path, monkeypatch, deleting):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    first = login(app, guest)
+    peer = login(app, owner)
+    item = change(first.get(SCHEDULE).json)
+    assert "two.ics" not in str(item)
+    item.update(title="My draft", confirm_delete=True)
+    server.files["green"]["two.ics"] = entry(
+        "two", "August instead", "2026-08-14T11:00", v=3
+    )
+    assert len(peer.get(SCHEDULE).json["events"]) == 3
+    action = first.delete if deleting else first.put
+    assert action(EVENTS, json=dict(item, locator="invalid")).status_code == 409
+    response = action(EVENTS, json=item)
+    assert (
+        response.status_code == 409
+        and response.json["current"]["start"] == "2026-08-14T11:00:00"
+    )
+    assert not server.mutations

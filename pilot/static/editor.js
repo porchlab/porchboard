@@ -167,7 +167,7 @@ export function eventEditor(api, refresh, verify) {
       all_day:fields.all_day.checked, weekly:fields.weekly.checked,
       session:opened.session, revision:opened.revision, timezone:opened.zone, confirm_delete:deleting
     };
-    if (item) Object.assign(draft, {source:item.source, uid:item.uid, resource:item.resource,
+    if (item) Object.assign(draft, {source:item.source, uid:item.uid, resource:item.resource, locator:item.locator,
       version:item.version, whole_series:item.series, view_start:opened.start, view_stop:opened.stop});
     else if (!opened.fictional) {
       context.submission ??= crypto.randomUUID();

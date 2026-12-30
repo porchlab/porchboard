@@ -243,10 +243,13 @@ def snapshot(source, days, share, calendar, state):
     ).fetchone()
     editable = state == "ok" and sharing.allowed(share, calendar)
     rows = g.db.execute(
-        f"SELECT DISTINCT entry FROM occurrences WHERE source=? AND day IN ({marks})",
+        f"""SELECT DISTINCT entry,path FROM occurrences JOIN resources USING(source,resource)
+        WHERE source=? AND day IN ({marks})""",
         (source, *days),
     )
     events = []
+    locators = {}
+    vault = sharing.vault() if editable else None
     for row in rows:
         item = json.loads(row[0])
         if state != "ok":
@@ -257,6 +260,22 @@ def snapshot(source, days, share, calendar, state):
             item["reason"] = item["reason"] or "Read-only calendar."
         if item["reason"]:
             item["editor"] = None
+        else:
+            # A refresh of this range can evict an event moved to another
+            # month while its editor is still open. Keep the URL private.
+            key = item["resource"]
+            if key not in locators:
+                payload = [
+                    "event-v1",
+                    household.browser_session(),
+                    source,
+                    key,
+                    item["uid"],
+                    item["version"],
+                    row["path"],
+                ]
+                locators[key] = vault.encrypt(json.dumps(payload).encode()).decode()
+            item["locator"] = locators[key]
         item.update(
             calendar=share["label"],
             member_ids=[share["member"]] if share["member"] else [],

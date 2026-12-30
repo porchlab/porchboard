@@ -1,5 +1,6 @@
 """Conditional operations on one selected calendar object, never an occurrence."""
 
+import json
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -7,6 +8,7 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from cryptography.fernet import InvalidToken
 from flask import abort, g, request
 
 from . import caldav, household, sharing, sync
@@ -103,7 +105,23 @@ def locate(draft, calendar, creating):
         (calendar.id, draft["resource"], draft["uid"]),
     ).fetchone()
     if not item:
-        return None
+        token = draft.get("locator")
+        if not isinstance(token, str):
+            return None
+        try:
+            record = json.loads(sharing.vault().decrypt(token.encode()))
+        except (ValueError, InvalidToken, OSError):
+            abort(409)
+        if record[:-1] != [
+            "event-v1",
+            household.browser_session(),
+            calendar.id,
+            draft["resource"],
+            draft["uid"],
+            draft["version"],
+        ]:
+            abort(409)
+        item = dict(resource=draft["resource"], uid=draft["uid"], path=record[-1])
     url = caldav.target(calendar.url, item["path"])
     leaf = unquote(url[len(calendar.url) :], errors="strict")
     if (
@@ -162,8 +180,6 @@ def forget(source, key):
 
 def remember(draft, url, resource):
     """Replace just this object. Never declare a whole range refreshed on PUT."""
-    import json
-
     source, key, version = (
         resource.identity[k] for k in ("source", "resource", "version")
     )
