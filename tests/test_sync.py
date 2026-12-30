@@ -1342,3 +1342,52 @@ def test_report_envelope_and_interrupted_listing(tmp_path, monkeypatch, mode):
         block = True
         result = client.get(SCHEDULE).json
         assert not result["events"] and result["reconnect"]
+
+
+def test_manager_outage_and_retirement_of_old_lookup(tmp_path, monkeypatch):
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    db = household.connect(app.config["DATABASE"])
+    with db:
+        db.execute("UPDATE provider SET lookups='[]'")
+
+    def wrapped(url, method, *args):
+        if phase == "failure" and url.endswith("/home/"):
+            return 503, {}, b""
+        if phase == "denial" and url.endswith("/root/"):
+            return (
+                403,
+                {},
+                b'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/home/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>',
+            )
+        if url.endswith("/new/"):
+            url = url[:-5] + "/home/"
+        code, headers, data = server.exchange(url, method, *args)
+        if phase == "move":
+            data = data.replace(b">/home/<", b">/new/<")
+        return code, headers, data
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    phase = "failure"
+    assert manager.get(ENDPOINT + "?discover=1").status_code == 503
+    state = manager.get(ENDPOINT).json
+    assert (
+        manager.put(
+            ENDPOINT + "/" + state["shared"][0]["id"],
+            json=dict(label="Work", edits=False, revision=state["revision"]),
+        ).status_code
+        == 503
+    )
+    assert (
+        household.digest("/home/")
+        in db.execute("SELECT lookups FROM provider").fetchone()[0]
+    )
+    phase = "move"
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    phase = "denial"
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    db.close()

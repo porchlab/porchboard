@@ -86,11 +86,14 @@ def reconcile_ids(client, identity, found, row):
     with g.db:
         # Calendar listing completeness is independent of the verified
         # principal and home links. Merge under the same revision lock.
-        if client.identity:
-            client.known_lookups.update(json.loads(provider()["lookups"]))
+        current = provider()
+        if client.identity and current["lookup_attempt"] <= row["attempt"]:
+            paths = set(map(household.digest, client.lookup_paths))
+            if client.partial:
+                paths.update(json.loads(current["lookups"]))
             g.db.execute(
-                "UPDATE provider SET canonical=?,lookups=?",
-                (identity, json.dumps(sorted(client.known_lookups))),
+                "UPDATE provider SET canonical=?,lookups=?,lookup_attempt=?",
+                (identity, json.dumps(sorted(paths)), row["attempt"]),
             )
         selected = {
             r["id"]: r["canonical"]
@@ -130,8 +133,9 @@ def discover(row):
         client.partial = True
         client.raw_paths = {}
         identity = client.identity or row["canonical"] or row["account"]
-        if client.identity:
-            client.known_lookups.update(map(household.digest, client.lookup_paths))
+        if not client.denied_paths:
+            reconcile_ids(client, identity, {}, row)
+            raise
         client.apply_paths(identity)
         result = identity, {}
     _, collections = reconcile_ids(client, *result, row)
@@ -324,7 +328,7 @@ def install(app):
         with g.db:
             g.db.execute(
                 """INSERT INTO provider(singleton,account,secret,revision,lookups) VALUES(1,?,?,?,?)
-                ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,revision=excluded.revision,lookups=excluded.lookups""",
+                ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,revision=excluded.revision""",
                 (
                     identity,
                     encrypted,

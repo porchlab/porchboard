@@ -51,6 +51,7 @@ MIGRATIONS = [
     """,
     """
     ALTER TABLE provider ADD COLUMN lookups TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE provider ADD COLUMN lookup_attempt INTEGER NOT NULL DEFAULT 0;
     """,
 ]
 
