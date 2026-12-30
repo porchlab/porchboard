@@ -57,6 +57,7 @@ async function requestJSON(path, method, body, session, signal, order) {
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status, current:value.current});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
+    if (order >= lastVerified) editor.verifySession(value.session);
     if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility || value.timezone !== displayed.zone) && order >= lastVerified) invalidateSchedule();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
@@ -231,6 +232,10 @@ async function load(date, retryConflict = true) {
       })
     ]);
     if (token !== generation) return;
+    if (schedule.session && schedule.session !== settings.session) {
+      editor.close();
+      return lockCalendar();
+    }
     if (schedule.conflict) {
       invalidateSchedule();
       if (retryConflict) return load(date,false);
@@ -274,7 +279,7 @@ async function load(date, retryConflict = true) {
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
-    displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
+    displayed = {focus, session:settings.session, expiresAt, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
     editor.resume(schedule, displayed, members);
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
@@ -321,7 +326,7 @@ async function load(date, retryConflict = true) {
 function lockCalendar(unavailable = false) {
   const remaining = expiresAt - Date.now();
   if (remaining <= 0) return clearCalendar({status:401});
-  clearCalendar({});
+  clearCalendar({}, true);
   locked = true;
   if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
   status.textContent = (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
@@ -342,7 +347,7 @@ function showSignout(state) {
 sessionChannel?.addEventListener('message', e => showSignout(e.data));
 let memberSubmission;
 
-function clearCalendar(error) {
+function clearCalendar(error, temporary = false) {
     generation++;
     loading = verifyAfterLoad = false;
     sessionVersion++;
@@ -357,10 +362,11 @@ function clearCalendar(error) {
     displayed = focus = today = activeZone = undefined;
     $('#manage').open = false;
     clearSharing();
+    if (temporary) editor.suspend();
+    else editor.close();
     for (const f of document.forms) f.reset();
     for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
     $('#signin').hidden = error.status !== 401;
-    editor.close();
     events = members = [];
     calendarState = null;
     if (error.status === 401) filter = null;

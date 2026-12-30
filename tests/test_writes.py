@@ -426,7 +426,9 @@ def test_lost_write_grant_keeps_draft(tmp_path, monkeypatch, page):
         assert not server.mutations
 
 
-@pytest.mark.parametrize("failure", ["schedule", "zone", "provider"])
+@pytest.mark.parametrize(
+    "failure", ["schedule", "zone", "provider", "members", "settings", "replacement"]
+)
 def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, failure):
     change_zone = failure == "zone"
     from conftest import serve
@@ -466,19 +468,51 @@ def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, failure):
                 ).status_code
                 == 200
             )
-        if failure == "provider":
+        temporary_lock = failure in ("members", "settings", "replacement")
+        if temporary_lock:
+            n = 0
+
+            def fail_load(route):
+                nonlocal n
+                n += 1
+                if n == 2:
+                    route.abort()
+                else:
+                    route.continue_()
+
+            page.route(
+                "**/api/" + ("settings" if failure == "settings" else "members"),
+                fail_load,
+            )
+        elif failure == "provider":
             server.failures["green"] = 503
         else:
             page.route("**/api/events?*", lambda route: route.abort(), times=1)
         page.evaluate("window.dispatchEvent(new Event('focus'))")
-        expect(page.locator("#pendingDraft")).to_be_visible()
-        if failure == "provider":
+        if temporary_lock:
+            expect(page.get_by_text("Verify session", exact=True)).to_be_visible()
+            expect(page.locator("dialog")).not_to_be_visible()
+            if failure == "replacement":
+                assert page.request.post(
+                    url + "/api/session",
+                    data={"code": owner},
+                    headers={"X-PorchBoard": "1"},
+                ).ok
+            page.get_by_text("Verify session", exact=True).click()
+            if failure == "replacement":
+                expect(page.locator("#role")).to_have_text("manager")
+                expect(page.locator("dialog")).not_to_be_visible()
+                expect(page.get_by_label("Event title")).to_have_value("")
+                return
+        elif failure == "provider":
+            expect(page.locator("#pendingDraft")).to_be_visible()
             expect(page.locator("#sync")).to_contain_text("Stale")
             server.failures.clear()
         else:
             expect(page.locator("#setup")).to_contain_text("Schedule unavailable")
-        expect(page.locator("dialog")).not_to_be_visible()
-        page.locator("#refresh").click()
+        if not temporary_lock:
+            expect(page.locator("dialog")).not_to_be_visible()
+            page.locator("#refresh").click()
         expect(page.locator("dialog")).to_be_visible()
         expect(page.get_by_label("Event title")).to_have_value("Unconfirmed")
         if change_zone:
@@ -502,3 +536,46 @@ def test_precise_series_cutoff(board, time):
     server.files["green"]["two.ics"] = '"2"', raw
     result = client.put(EVENTS, json=change(state)).json
     assert f"2026-04-06T{time[:2]}:00:00+00:00" in result["current"]["recurrence"]
+
+
+def test_stable_receipt_after_reselection(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    manager = login(app, owner)
+    data = draft(client.get(SCHEDULE).json)
+
+    def lose(url, method, *args):
+        if server.mutations and method == "GET":
+            raise TimeoutError
+        result = server.exchange(url, method, *args)
+        if method == "PUT":
+            raise TimeoutError
+        return result
+
+    monkeypatch.setattr(caldav, "exchange", lose)
+    assert client.post(EVENTS, json=data).status_code == 503
+    monkeypatch.setattr(caldav, "exchange", server.exchange)
+    key = ENDPOINT + "/" + data["source"]
+    current = manager.delete(key, json=dict(revision=data["revision"])).json
+    data["revision"] = manager.put(
+        key,
+        json=dict(label="Outdoors", edits=True, member=1, revision=current["revision"]),
+    ).json["revision"]
+    assert client.post(EVENTS, json=data).json["reconciled"]
+    assert len(server.mutations) == 1
+
+
+def test_generated_label_collision(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    server.access["blue"] = "write"
+    state = manager.get(ENDPOINT + "?discover=1").json
+    keys = {c["title"]: c["id"] for c in state["calendars"]}
+    for name in ("Blue", "Green", "Private"):
+        label = "Family" if name != "Private" else "Family · " + keys["Green"][:10]
+        state = manager.put(
+            ENDPOINT + "/" + keys[name],
+            json=dict(label=label, edits=True, revision=state["revision"]),
+        ).json
+    result = login(app, guest).get(SCHEDULE).json
+    assert len({c["label"] for c in result["calendars"]}) == 3

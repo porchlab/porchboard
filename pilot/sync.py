@@ -279,9 +279,17 @@ def schedule():
             return " ".join(unicodedata.normalize("NFKC", label).casefold().split())
 
         labels = Counter(comparable(c["label"]) for c in selected.values())
+        reserved = set(labels)
         for key, c in selected.items():
             if labels[comparable(c["label"])] > 1:
-                c["label"] += " · " + key[:10]
+                prefix = c["label"] + " · " + key[:10]
+                candidate = prefix
+                index = 1
+                while comparable(candidate) in reserved:
+                    index += 1
+                    candidate = f"{prefix} ({index})"
+                c["label"] = candidate
+                reserved.add(comparable(candidate))
         row = sharing.reserve()
         zone = timezone()
     client, found, results = refresh(row, selected, windows, zone)
@@ -337,6 +345,7 @@ def schedule():
         abort(409)
     return dict(
         visibility=visibility,
+        session=household.browser_session(),
         revision=row["revision"],
         events=events,
         calendars=calendars,

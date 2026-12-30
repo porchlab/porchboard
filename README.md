@@ -208,7 +208,10 @@ individual exceptions, invitations, calendar moves and other view-only items.
 PorchBoard checks live access and uses
 [conditional CalDAV requests](https://www.rfc-editor.org/rfc/rfc4791.html#section-5.3.2).
 A create has a stable submission identifier, UID and destination through
-retries. SQLite keeps the submission receipt without a draft or write queue.
+retries. SQLite retains opaque submission, calendar and generated event IDs
+across deselection to prevent duplicate retries. It stores no pending draft or
+write queue. A temporary session lock hides the draft until the same session
+and calendar access are verified again.
 Updates and deletes require the original strong ETag. PorchBoard reads the
 provider object before rewriting it and checks the resulting event after PUT.
 Delete requires explicit confirmation and a successful provider response.

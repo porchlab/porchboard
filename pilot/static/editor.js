@@ -38,7 +38,13 @@ export function eventEditor(api, refresh, verify) {
     pending = saved;
   }
 
+  function verifySession(id) {
+    const opened = active?.opened || pending?.context.opened;
+    if (opened && !opened.fictional && (!id || id !== opened.session || Date.now() >= opened.expiresAt)) close();
+  }
+
   function resume(schedule, displayed, people) {
+    verifySession(displayed.session);
     if (!pending) return;
     const saved = pending;
     const calendar = schedule.calendars?.find(c => c.id === saved.source);
@@ -216,5 +222,5 @@ export function eventEditor(api, refresh, verify) {
   dialog.oncancel = event => { event.preventDefault(); cancel(); };
   form.onsubmit = event => { event.preventDefault(); void save(false); };
   $('#remove').onclick = () => save(true);
-  return {open,close,suspend,resume};
+  return {open,close,suspend,resume,verifySession};
 }
