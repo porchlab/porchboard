@@ -1,0 +1,329 @@
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from fake_dav import ENDPOINT, SCHEDULE
+from test_access import login
+from test_sync import entry, household_calendar
+
+from pilot import caldav, create_app
+
+EVENTS = "/api/events"
+
+
+def draft(state):
+    return dict(
+        source=next(c["id"] for c in state["calendars"] if c["editable"]),
+        revision=state["revision"],
+        timezone=state["timezone"],
+        submission=str(uuid4()),
+        title="Art club",
+        start="2026-03-03T11:00",
+        end="2026-03-03T12:00",
+        all_day=False,
+    )
+
+
+def change(state, title="Move"):
+    item = next(
+        e
+        for e in state["events"]
+        if e["title"] == title and e["calendar"] == "Outdoors"
+    )
+    return {
+        **item,
+        **(item["editor"] or {}),
+        "revision": state["revision"],
+        "timezone": state["timezone"],
+    }
+
+
+@pytest.fixture
+def board(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    return server, client, client.get(SCHEDULE).json
+
+
+@pytest.mark.parametrize("weekly", [True, False])
+@pytest.mark.parametrize("all_day", [True, False])
+def test_round_trip(board, weekly, all_day):
+    server, client, state = board
+    data = draft(state)
+    data.update(all_day=all_day, weekly=weekly)
+    if all_day:
+        data.update(start="2026-03-03", end="2026-03-04")
+    assert client.post(EVENTS, json=data).status_code == 201
+    assert server.mutations[0][3:] == (None, "*")
+    assert client.post(EVENTS, json=data).json["reconciled"]
+    assert len(server.mutations) == 1
+    state = client.get(SCHEDULE).json
+    assert len([i for i in state["events"] if i["title"] == "Art club"]) == (
+        5 if weekly else 1
+    )
+    update = change(state, "Art club")
+    update.update(
+        title="Studio",
+        start="2026-03-04" if all_day else "2026-03-04T16:00",
+        end="2026-03-05" if all_day else "2026-03-04T18:00",
+    )
+    if weekly:
+        assert client.put(EVENTS, json=update).status_code == 403
+    update["whole_series"] = weekly
+    assert client.put(EVENTS, json=update).status_code == 200
+    assert server.mutations[-1][3] == update["version"]
+    state = client.get(SCHEDULE).json
+    item = change(state, "Studio")
+    assert item["uid"] == update["uid"] and item["start"].startswith(update["start"])
+    assert all(e["title"] != "Art club" for e in state["events"])
+    assert client.delete(EVENTS, json=item).status_code == 400
+    item["confirm_delete"] = True
+    if weekly:
+        assert client.delete(EVENTS, json=item).status_code == 403
+    item["whole_series"] = weekly
+    assert client.delete(EVENTS, json=item).status_code == 200
+    assert server.mutations[-1][3] == item["version"]
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    assert client.post(EVENTS, json=data).status_code == 409
+    assert len(server.mutations) == 3
+
+
+@pytest.mark.parametrize("fail_check", [True, False])
+def test_lost_create_response(tmp_path, monkeypatch, fail_check):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    data = draft(client.get(SCHEDULE).json)
+
+    def interrupted(url, method, *args):
+        if fail_check and method == "GET" and server.mutations:
+            raise TimeoutError
+        result = server.exchange(url, method, *args)
+        if method == "PUT":
+            raise TimeoutError
+        return result
+
+    monkeypatch.setattr(caldav, "exchange", interrupted)
+    result = client.post(EVENTS, json=data)
+    assert result.status_code == (503 if fail_check else 201)
+    monkeypatch.setattr(caldav, "exchange", server.exchange)
+    again = login(create_app(directory=tmp_path), guest)
+    assert again.post(EVENTS, json=data).json["reconciled"]
+    assert len(server.mutations) == 1
+    assert (
+        len(
+            [
+                e
+                for e in again.get(SCHEDULE).json["events"]
+                if e["title"] == data["title"]
+            ]
+        )
+        == 1
+    )
+    data["title"] = "Different"
+    assert again.post(EVENTS, json=data).status_code == 409
+    assert len(server.mutations) == 1
+
+
+@pytest.mark.parametrize("deleting", [True, False])
+@pytest.mark.parametrize("timing", ["opened", "racing", "gone"])
+def test_conflict(board, monkeypatch, deleting, timing):
+    server, client, state = board
+    item = change(state)
+    item.update(title="My draft", confirm_delete=True)
+    newer = entry("two", "Their change", v=2)
+    if timing == "opened":
+        server.files["green"]["two.ics"] = newer
+    elif timing == "gone":
+        del server.files["green"]["two.ics"]
+    else:
+
+        def race(url, method, *args):
+            if method in ("DELETE", "PUT"):
+                server.files["green"]["two.ics"] = newer
+            return server.exchange(url, method, *args)
+
+        monkeypatch.setattr(caldav, "exchange", race)
+    response = (client.delete if deleting else client.put)(EVENTS, json=item)
+    assert response.status_code == 409
+    if timing == "gone":
+        assert not server.mutations and "current" not in response.json
+    else:
+        assert server.files["green"]["two.ics"] == newer
+        assert response.json["current"]["title"] == "Their change"
+
+
+def test_forbidden_writes(board):
+    server, client, state = board
+    item = change(state)
+    item["confirm_delete"] = True
+    blue = next(i for i in state["calendars"] if not i["editable"])
+    for source in (blue["id"], "e" * 64):
+        for action in (client.put, client.delete, client.post):
+            assert action(EVENTS, json={**item, "source": source}).status_code == 403
+    server.access["green"] = "read"
+    assert client.put(EVENTS, json=item).status_code == 403
+    assert client.post(EVENTS, json=draft(state)).status_code == 403
+    assert client.delete(EVENTS, json=item).status_code == 403
+    assert not server.mutations
+
+
+@pytest.mark.parametrize("kind", ["exceptions", "invitation", "weak"])
+def test_view_only(board, kind):
+    server, client, state = board
+    etag, raw = server.files["green"]["two.ics"]
+    if kind == "exceptions":
+        raw = Path("tests/fixtures/weekly.ics").read_bytes()
+    elif kind == "weak":
+        etag = 'W/"v"'
+    else:
+        raw = raw.replace(
+            b"END:VEVENT", b"ATTENDEE:mailto:nobody@example.invalid\r\nEND:VEVENT"
+        )
+    server.files["green"]["two.ics"] = etag, raw
+    state = client.get(SCHEDULE).json
+    item = change(state, "Garden workshop" if kind == "exceptions" else "Move")
+    assert item["reason"] and not item["editor"]
+    item.update(whole_series=True, confirm_delete=True)
+    for action in (client.put, client.delete):
+        assert action(EVENTS, json=item).status_code in (400, 403)
+    assert not server.mutations
+
+
+def test_local_member_mapping(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, owner)
+    state = client.get(SCHEDULE).json
+    item = change(state)
+    assert item["member_ids"] == [1]
+    assert (
+        client.put(
+            ENDPOINT + "/" + item["source"],
+            json=dict(
+                revision=item["revision"], label="Outdoors", edits=True, member=None
+            ),
+        ).status_code
+        == 200
+    )
+    assert not server.mutations
+    assert client.put(EVENTS, json=item).status_code == 409
+    item = change(client.get(SCHEDULE).json)
+    assert not item["member_ids"]
+    item.update(title="Still local", member_ids=[1])
+    assert client.put(EVENTS, json=item).status_code == 200
+    assert b"ATTENDEE" not in server.files["green"]["two.ics"][1]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(title=" \n"),
+        dict(start="2026-03-04T10:00"),
+        dict(weekly="yes"),
+        dict(all_day=1),
+        dict(title="test\r\nATTENDEE:sample"),
+    ],
+)
+def test_bad_draft(board, bad):
+    server, client, state = board
+    assert client.post(EVENTS, json={**draft(state), **bad}).status_code == 400
+    assert not server.mutations
+
+
+def test_respect_disconnection_during_get(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    state = client.get(SCHEDULE).json
+    manager = login(app, owner)
+
+    def interrupt(url, method, *args):
+        if method == "GET":
+            assert (
+                manager.delete(
+                    ENDPOINT, json=dict(revision=state["revision"])
+                ).status_code
+                == 200
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", interrupt)
+    assert client.put(EVENTS, json=change(state)).status_code == 409
+    assert not server.mutations
+
+
+def test_connected_editor(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.get_by_role("button", name="Add event").click()
+        expect(page.locator("#destination option")).to_have_text(["Outdoors · River"])
+        expect(page.locator("#scope")).to_contain_text("Visible to the household")
+        title = page.get_by_label("Event title")
+        title.fill("Picnic")
+        page.get_by_label("All day", exact=True).check()
+        page.get_by_label("Repeat weekly").check()
+        expect(page.locator("dialog input[name=end]")).to_have_value("2026-03-31")
+        page.locator("dialog .primary").click()
+        entry = page.locator(".event").filter(has_text="Picnic").first
+        expect(entry).to_be_visible()
+        entry.click()
+        expect(page.locator("#scope")).to_contain_text("entire series")
+        title.fill("Lake visit")
+        page.get_by_role("button", name="Save entire series").click()
+        entry = page.locator(".event").filter(has_text="Lake visit").first
+        entry.click()
+        confirmations = []
+
+        def decide(dialog):
+            confirmations.append(dialog.message)
+            if len(confirmations) == 1:
+                dialog.dismiss()
+            else:
+                dialog.accept()
+
+        page.on("dialog", decide)
+        page.locator("#remove").click()
+        expect(page.locator("dialog")).to_be_visible()
+        page.get_by_role("button", name="Delete entire series").click()
+        expect(page.locator("dialog")).not_to_be_visible()
+        expect(entry).not_to_be_visible()
+        assert "entire series" in confirmations[0] and "Outdoors" in confirmations[0]
+        assert [m[0] for m in server.mutations] == ["PUT", "PUT", "DELETE"]
+        page.locator(".event").filter(has_text="Delete").first.click()
+        expect(title).to_be_disabled()
+        expect(page.locator("#remove")).to_be_hidden()
+        expect(page.locator("dialog .primary")).to_be_hidden()
+
+
+def test_keep_conflicting_draft(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator(".event").filter(has_text="Move").click()
+        title = page.get_by_label("Event title")
+        title.fill("Keep this draft")
+        server.files["green"]["two.ics"] = entry("two", "Other device", v=2)
+        page.locator("dialog .primary").click()
+        expect(page.locator("#comparison")).to_contain_text("Other device")
+        expect(title).to_have_value("Keep this draft")
+        page.locator("#cancel").click()
+        page.locator(".event").filter(has_text="Other device").click()
+        title.fill("Revised")
+        server.access["green"] = "read"
+        page.locator("dialog .primary").click()
+        expect(page.locator("dialog [role=alert]")).to_contain_text("permissions")
+        expect(title).to_have_value("Revised")
+        page.locator("#cancel").click()
+        expect(page.locator("#create")).to_be_hidden()
+        assert not server.mutations

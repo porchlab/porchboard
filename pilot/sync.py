@@ -211,6 +211,10 @@ def replace(source, days, objects, now):
     )
 
 
+def strong(value):
+    return isinstance(value, str) and re.fullmatch(r'"[!#-~]*"', value) is not None
+
+
 def snapshot(source, days, share, calendar, state):
     marks = ",".join("?" for _ in days)
     stamp = g.db.execute(
@@ -230,6 +234,8 @@ def snapshot(source, days, share, calendar, state):
         item = json.loads(row[0])
         if state != "ok":
             item["reason"] = "Stale calendar. Refresh before editing."
+        elif not strong(item["version"]):
+            item["reason"] = "Read-only event. A strong calendar version is required."
         elif not editable:
             item["reason"] = item["reason"] or "Read-only calendar."
         if item["reason"]:

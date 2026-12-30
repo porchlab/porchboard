@@ -55,6 +55,12 @@ MIGRATIONS = [
     """
     ALTER TABLE provider ADD COLUMN lookup_attempt INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    CREATE TABLE submissions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL REFERENCES shared ON DELETE CASCADE,
+        uid TEXT UNIQUE NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0
+    );
+    """,
 ]
 
 
@@ -273,6 +279,9 @@ def install(app, directory, secure):
 
     sharing.install(app)
 
-    from . import sync
+    from . import sync, writes
 
     app.add_url_rule("/api/events", view_func=sync.schedule)
+    app.add_url_rule(
+        "/api/events", view_func=writes.mutate, methods=["POST", "PUT", "DELETE"]
+    )

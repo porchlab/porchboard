@@ -456,7 +456,17 @@ class Resource:
         self.cancelled = str(
             self.master.get("STATUS", "")
         ).upper() == "CANCELLED" and bool(roots)
-        if self.cancelled or len(events) != 1 or not roots or "METHOD" in self.calendar:
+        if (
+            self.cancelled
+            or len(events) != 1
+            or not roots
+            or "METHOD" in self.calendar
+            or isinstance(self.master["UID"], list)
+            or any(
+                part.name not in ("VEVENT", "VTIMEZONE")
+                for part in self.calendar.subcomponents
+            )
+        ):
             self.reason = "Manage cancellations, scheduling and series exceptions in Apple Calendar."
         else:
             self.reason = unsafe(self.master, self.zone)
@@ -618,4 +628,9 @@ def new_event(uid, title, start, end, weekly=False):
     if weekly:
         event.add("rrule", {"FREQ": "WEEKLY"})
     cal.add_component(event)
+    if isinstance(start, datetime) and start.tzinfo:
+        cal.add_missing_timezones(
+            first_date=date(max(1, start.year - 1), 1, 1),
+            last_date=date(min(9999, end.year + 50), 1, 1),
+        )
     return cal.to_ical()
