@@ -204,22 +204,28 @@ def expansion_calendar(calendar, overrides, stop):
         rule = event.get("RRULE")
         if not rule or not isinstance(event.start, datetime) or not event.start.tzinfo:
             continue
-        # dateutil includes nonexistent wall times. Remove them and extend a
-        # finite COUNT by the skipped slots through this query's end only.
+        # A gap affects the final date only for finite rules in a changing zone.
+        # At most one slot per day is supported. If COUNT extends beyond the
+        # query regardless of gaps, filter only the returned occurrences below.
         count = rule.get("COUNT", [None])[0]
+        if (
+            not count
+            or event.start.tzinfo.utcoffset(None) is not None
+            or count
+            > (stop.astimezone(event.start.tzinfo).date() - event.start.date()).days + 1
+        ):
+            continue
         raw = deepcopy(rule)
         raw.pop("COUNT", None)
         valid = skipped = 0
         for slot in rrulestr(raw.to_ical().decode(), dtstart=event.start):
-            if slot >= stop or count is not None and valid >= count:
+            if slot >= stop or valid >= count:
                 break
             if datetime_exists(slot):
                 valid += 1
             else:
                 skipped += 1
-                if slot not in overrides:
-                    event.add("EXDATE", slot)
-        if count is not None and skipped:
+        if skipped:
             rule["COUNT"] = [count + skipped]
     return prepared
 
@@ -321,6 +327,14 @@ class Resource:
         prepared = expansion_calendar(self.calendar, overrides, end)
         for e in recurring_ical_events.of(prepared).between(lower, end):
             if str(e.get("STATUS", "")).upper() == "CANCELLED":
+                continue
+            # Never synthesize an EXDATE for a nonexistent wall time. It can
+            # alias a valid, independently supplied RDATE in UTC.
+            if (
+                isinstance(e.start, datetime)
+                and e.start.tzinfo
+                and not datetime_exists(e.start)
+            ):
                 continue
             original = e.get("RECURRENCE-ID")
             finish = e.end

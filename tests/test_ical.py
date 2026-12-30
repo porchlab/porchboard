@@ -293,3 +293,31 @@ def test_nonexistent_slot_and_detached_exclusion():
     )
     old = gap.replace(b"20260301T", f"{datetime.now().year - 120}0301T".encode())
     assert read(old).reason
+
+
+def test_explicit_date_after_gap_and_fixed_offset(monkeypatch):
+    from pilot import ical
+
+    base = (
+        fixture("weekly")
+        .split(b"EXDATE")[0]
+        .replace(b"T090000", b"T023000")
+        .replace(b"T100000", b"T033000")
+        .replace(b"COUNT=6", b"COUNT=3")
+    )
+    extra = (
+        base
+        + b"RDATE;TZID=America/New_York:20260308T033000\nEND:VEVENT\nEND:VCALENDAR\n"
+    )
+    rows = read(extra).between(date(2026, 3, 1), date(2026, 4, 1))
+    assert len(rows) == 4 and rows[1]["start"] == "2026-03-08T03:30:00"
+    monkeypatch.setattr(
+        ical, "rrulestr", lambda *a, **k: pytest.fail("Unexpected historical scan")
+    )
+    for raw in (
+        base.replace(b";COUNT=3", b""),
+        base.replace(b"America/New_York", b"UTC"),
+    ):
+        assert read(raw + b"END:VEVENT\nEND:VCALENDAR\n").between(
+            date(2026, 3, 1), date(2026, 4, 1)
+        )
