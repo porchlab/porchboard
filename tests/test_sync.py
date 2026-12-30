@@ -714,3 +714,70 @@ def test_event_denial_in_partial_listing_and_type_404(tmp_path, monkeypatch):
     assert len(result["events"]) == 2 and all(
         e["calendar"] == "School" for e in result["events"]
     )
+
+
+def test_upgrade_from_encoded_principal_and_collection(tmp_path, monkeypatch):
+    import json
+
+    from cryptography.fernet import Fernet
+    from fake_dav import ACCOUNT, PASSWORD, Server
+
+    from pilot import caldav
+
+    # Build the previous schema with the original literal-path identities.
+    with monkeypatch.context() as context:
+        context.setattr(household, "MIGRATIONS", household.MIGRATIONS[:3])
+        path = household.provision(tmp_path)
+    key = Fernet.generate_key()
+    (tmp_path / "provider.key").write_bytes(key)
+    (tmp_path / "provider.key").chmod(0o600)
+    db = household.connect(path)
+    principal = household.digest("/%3123/principal")
+    selection = household.digest(principal + "\n/home/%67reen/")
+    guest = household.invite(db, "guest", "member")
+    with db:
+        db.execute(
+            "INSERT INTO provider VALUES (1,?,?,?)",
+            (
+                principal,
+                Fernet(key).encrypt(json.dumps([ACCOUNT, PASSWORD]).encode()),
+                "revision",
+            ),
+        )
+        db.execute("INSERT INTO shared VALUES (?,1,'Garden',1)", (selection,))
+    db.close()
+    server = Server()
+    server.files["green"]["one.ics"] = entry("one")
+
+    def wrapped(url, method, *args):
+        code, headers, raw = server.exchange(url, method, *args)
+        if encoded and method == "PROPFIND":
+            raw = raw.replace(b"/123/principal/", b"/%3123/principal/").replace(
+                b"/home/green/", b"/home/%67reen/"
+            )
+        return code, headers, raw
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    client = login(create_app(directory=tmp_path), guest)
+    for encoded in (True, False):
+        result = client.get(SCHEDULE).json
+        assert result["events"][0]["source"] == selection
+        assert result["calendars"][0]["editable"]
+
+
+def test_later_window_denial_overrides_first_failure(tmp_path, monkeypatch):
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    query = SCHEDULE + "&today=2026-06-03"
+    assert len(client.get(query).json["events"]) == 4
+
+    def wrapped(url, method, headers, body, timeout):
+        if method == "REPORT" and url.endswith("/green/"):
+            return (403 if b"20260602" in body else 503), {}, b""
+        return server.exchange(url, method, headers, body, timeout)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    events = client.get(query).json["events"]
+    assert len(events) == 2 and all(e["calendar"] == "School" for e in events)

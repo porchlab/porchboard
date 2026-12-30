@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import time
+from dataclasses import replace
 
 from cryptography.fernet import Fernet, InvalidToken
 from flask import abort, current_app, g, request
@@ -60,11 +61,51 @@ def allowed(shared, collection):
     )
 
 
+def reconcile_ids(client, identity, found, row):
+    """Keep pre-normalization selection IDs, learning aliases from the same href."""
+    if row is None:
+        return identity, found
+    if (
+        row["canonical"]
+        and identity != row["canonical"]
+        or not row["canonical"]
+        and row["account"] not in (identity, client.legacy_account)
+    ):
+        raise caldav.Reconnect
+    recheck(row["revision"], write=True)
+    with g.db:
+        g.db.execute(
+            "UPDATE provider SET canonical=? WHERE canonical IS NULL", (identity,)
+        )
+        selected = {
+            r["id"]: r["canonical"]
+            for r in g.db.execute("SELECT id,canonical FROM shared")
+        }
+        for key, path in client.raw_paths.items():
+            previous = household.digest(row["account"] + "\n" + path)
+            if (
+                previous in selected
+                and selected[previous] is None
+                and key not in selected
+                and key not in selected.values()
+            ):
+                g.db.execute(
+                    "UPDATE shared SET canonical=? WHERE id=?", (key, previous)
+                )
+                selected[previous] = key
+        aliases = {canonical: old for old, canonical in selected.items() if canonical}
+    for canonical, old in aliases.items():
+        if canonical in found:
+            found[old] = replace(found.pop(canonical), id=old)
+        for flags in (client.incomplete, client.denied):
+            if canonical in flags:
+                flags.add(old)
+    return row["account"], found
+
+
 def discover(row):
     client = client_for(row)
-    account, collections = client.discover()
-    if account != row["account"]:
-        raise caldav.Reconnect
+    _, collections = reconcile_ids(client, *client.discover(), row)
     return client, collections
 
 
@@ -150,7 +191,14 @@ def install(app):
             return result
         account, password = credentials(data)
         g.db.commit()
-        identity, found = caldav.Client(account, password).discover()
+        client = caldav.Client(account, password)
+        identity, found = client.discover()
+        existing = provider()
+        if existing and existing["revision"] == old:
+            try:
+                identity, found = reconcile_ids(client, identity, found, existing)
+            except caldav.Reconnect:
+                abort(409)
         recheck(old, write=True)
         if old and provider()["account"] != identity:
             abort(409)

@@ -28,6 +28,9 @@ MIGRATIONS = [
     CREATE TABLE shared (id TEXT PRIMARY KEY, provider INTEGER NOT NULL DEFAULT 1 REFERENCES provider ON DELETE CASCADE, label TEXT NOT NULL, edits INTEGER NOT NULL CHECK(edits IN (0,1)));
     """,
     """
+    ALTER TABLE shared ADD COLUMN canonical TEXT;
+    CREATE UNIQUE INDEX shared_canonical ON shared(canonical);
+    ALTER TABLE provider ADD COLUMN canonical TEXT;
     ALTER TABLE shared ADD COLUMN member INTEGER REFERENCES members;
     ALTER TABLE shared ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE shared ADD COLUMN last_success TEXT;

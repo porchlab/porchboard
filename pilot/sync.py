@@ -97,8 +97,9 @@ def report(client, calendar, start, stop):
 def fetch(client, calendar, windows, zone):
     objects = {}
     uids = set()
-    try:
-        for start, stop in windows:
+    failed = False
+    for start, stop in windows:
+        try:
             for key, path, etag, raw in report(client, calendar, start, stop):
                 if key in objects:
                     if objects[key][:3] != (path, etag, raw):
@@ -113,15 +114,15 @@ def fetch(client, calendar, windows, zone):
                     for item in resource.between(first, end):
                         items[item["recurrence_id"]] = item
                 objects[key] = (path, etag, raw, resource.uid, list(items.values()))
-        return "ok", objects
-    except caldav.Reconnect:
-        return "reconnect", {}
-    except caldav.ReadDenied:
-        return "denied", {}
-    except Exception:
-        # Provider-controlled XML or ICS failures must never log payloads,
-        # discard a previous success, or break an unrelated calendar.
-        return "stale", {}
+        except caldav.Reconnect:
+            return "reconnect", {}
+        except caldav.ReadDenied:
+            return "denied", {}
+        except Exception:
+            # Continue checking other windows for access denial. Never log
+            # provider payloads or replace data with a partial result.
+            failed = True
+    return ("stale", {}) if failed else ("ok", objects)
 
 
 def refresh(row, selected, windows, zone):

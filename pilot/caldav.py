@@ -306,7 +306,13 @@ class Client:
         prop = properties(rows[0]).get(tag)
         if prop is None:
             raise Unavailable
-        return target(actual, prop.findtext(D + "href"))
+        href = prop.findtext(D + "href")
+        url = target(actual, href)
+        if tag == D + "current-user-principal":
+            self.legacy_account = digest(
+                urlsplit(urljoin(actual, href)).path.rstrip("/")
+            )
+        return url
 
     def discover(self):
         principal = self.link(
@@ -327,6 +333,7 @@ class Client:
         if not rows:
             raise Unavailable
         found = {}
+        self.raw_paths = {}
         home_ok = False
         parents = set()
 
@@ -475,6 +482,9 @@ class Client:
                 secret.casefold() in title.casefold() for secret in self._credentials
             ):
                 title = "Calendar " + key[:6]
+            self.raw_paths[key] = (
+                urlsplit(urljoin(actual, links[0].text)).path.rstrip("/") + "/"
+            )
             found[key] = Collection(key, url, title[:180], True, writable)
         # A child entry is evidence that its omitted collection was not listed reliably.
         self.incomplete.update(parents - found.keys() - self.denied)
