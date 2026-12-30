@@ -296,3 +296,36 @@ def test_keep_navigation_target_on_outage(tmp_path, monkeypatch, page):
         expect(page.locator("#status")).to_contain_text("unavailable")
         tick(page, 5)
         expect(page.locator("h1")).to_contain_text("April")
+
+
+def test_refresh_read_only_details(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.locator(".event").filter(has_text="Delete").click()
+        server.files["blue"]["drop.ics"] = entry(
+            "drop", "New title", "2026-03-31T09:00", v=2
+        )
+        tick(page, 20)
+        expect(page.get_by_label("Event title")).to_have_value("New title")
+        expect(page.locator("dialog input[name=start]")).to_have_value(
+            "2026-03-31T09:00"
+        )
+        del server.files["blue"]["drop.ics"]
+        tick(page, 20)
+        expect(page.locator("dialog")).to_be_hidden()
+        expect(page.get_by_label("Event title")).to_have_value("")
+
+
+def test_escape_returns_to_refreshed_opener(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        for area, title in [("#upcoming", "Move"), ("#days", "Delete")]:
+            opener = page.locator(area + " button").filter(has_text=title).first
+            opener.focus()
+            page.keyboard.press("Enter")
+            expect(page.locator("dialog")).to_be_visible()
+            tick(page, 20)
+            page.keyboard.press("Escape")
+            expect(opener).to_be_focused()

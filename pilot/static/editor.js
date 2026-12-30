@@ -22,10 +22,16 @@ function describe(event) {
 
 export function eventEditor(api, refresh, verify) {
   let active, pending;
-  function close() {
+  function close(restore = false) {
+    const opener = active?.opener;
     active = pending = null;
     $('#pendingDraft').hidden = true;
     dialog.close();
+    if (restore && opener) {
+      const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))
+        .find(node => node.dataset.calendarFocus === opener);
+      (control || $('#view')).focus({preventScroll:true});
+    }
     form.reset();
     for (const field of form.elements) field.disabled = false;
     fields.source.replaceChildren();
@@ -52,6 +58,25 @@ export function eventEditor(api, refresh, verify) {
 
   function resume(schedule, displayed, people) {
     verifySession(displayed.session);
+    // Read-only details follow the current occurrence. A draft, even one
+    // retained only for copying, must keep its original values and version.
+    if (active?.readOnly && !active.copyOnly && !displayed.fictional) {
+      const old = active.item;
+      const current = schedule.events.find(e => e.source === old.source &&
+        e.uid === old.uid && e.recurrence_id === old.recurrence_id);
+      if (!current) return close(true);
+      active.item = current;
+      const person = people.filter(p => current.member_ids.includes(p.id)).map(p => p.name).join(', ') || 'Everyone';
+      $('#details').textContent = current.calendar+' · '+person+' · Read-only';
+      fields.title.value = current.title;
+      fields.all_day.checked = current.all_day;
+      for (const key of ['start','end']) {
+        fields[key].type = current.all_day ? 'date' : 'datetime-local';
+        fields[key].value = current[key].slice(0,current.all_day ? 10 : 19);
+      }
+      alert.textContent = current.reason || 'Reopen this event to edit it.';
+      explain();
+    }
     if (!pending) return;
     const saved = pending;
     const calendar = schedule.calendars?.find(c => c.id === saved.source);
@@ -70,6 +95,7 @@ export function eventEditor(api, refresh, verify) {
       calendar.label !== old?.label || displayed.zone !== opened.zone;
     // Revalidate sharing only. Never replace a draft's original event version.
     open(item && {...item,calendar:calendar.label},displayed,[choice],null,person);
+    active.opener = saved.context.opener;
     active.submission = submission;
     active.failed = true;
     fields.source.disabled = true;
@@ -131,7 +157,7 @@ export function eventEditor(api, refresh, verify) {
       close();
     }
     const readOnly = !!item && (!item.editor || !!item.reason);
-    active = {item, opened, readOnly, choices, saving:false};
+    active = {item, opened, readOnly, choices, saving:false, opener:document.activeElement?.dataset.calendarFocus};
     const values = item?.editor || item;
     form.reset();
     const creating = !item && !opened.fictional;
@@ -241,7 +267,7 @@ export function eventEditor(api, refresh, verify) {
   function cancel() {
     if (!active || active.saving) return;
     const {failed, opened} = active;
-    close();
+    close(true);
     if (failed) void refresh(opened.focus);
   }
   $('#cancel').onclick = cancel;
