@@ -251,3 +251,21 @@ def test_property_boundaries():
         read(raw + b"EXRULE:FREQ=WEEKLY;BYDAY=SU\n" + end).between(
             date(2026, 3, 1), date(2026, 3, 3)
         )
+
+
+def test_unsafe_resource_edges():
+    raw = (
+        fixture("alarm")
+        .replace(b"SUMMARY:Mill visit\n", b"")
+        .replace(b"END:VEVENT", b"SUMMARY:Mill visit\nEND:VEVENT")
+    )
+    assert read(raw).rewrite("New").count(b"SUMMARY:") == 1
+    with pytest.raises(ValueError, match="time zone"):
+        read(fixture("weekly").replace(b"America/New_York", b"Unknown/Zone")).between(
+            date(2026, 3, 1), date(2026, 4, 1)
+        )
+    raw = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    with pytest.raises(ValueError, match="limits"):
+        read(raw).rewrite(
+            "Too early", datetime(1900, 1, 1, 9), datetime(1900, 1, 1, 10)
+        )

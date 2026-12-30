@@ -99,7 +99,7 @@ def patch_fields(raw, event, keys):
             if depth == 0:
                 output.extend(replacements.values())
                 replacements.clear()
-        elif depth == 1 and key in replacements:
+        elif depth == 1 and key in keys:
             continue
         output.append(line)
     if depth or replacements:
@@ -202,6 +202,17 @@ class Resource:
         if any(c.errors for c in self.calendar.walk()):
             raise ValueError("Incomplete calendar resource")
         for event in events:
+            for key in ("DTSTART", "DTEND", "RECURRENCE-ID", "EXDATE", "RDATE"):
+                group = event.get(key, [])
+                for prop in group if isinstance(group, list) else [group]:
+                    if not prop.params.get("TZID"):
+                        continue
+                    for item in getattr(prop, "dts", [prop]):
+                        values = item.dt if isinstance(item.dt, tuple) else (item.dt,)
+                        if any(
+                            isinstance(v, datetime) and v.tzinfo is None for v in values
+                        ):
+                            raise ValueError("Unresolved event time zone")
             # Cancellation notices can identify an instance without repeating
             # its start. Supply the original slot only to the expansion copy.
             if (
@@ -363,7 +374,12 @@ class Resource:
                 event.add(key, local, parameters=previous.params)
         event.pop("DTSTAMP", None)
         event.add("DTSTAMP", datetime.now(UTC))
-        return patch_fields(self.raw, event, keys)
+        updated = patch_fields(self.raw, event, keys)
+        if self.series:
+            # Leave room for the next year in visible spillover ranges.
+            now = datetime.now(self.zone).date()
+            bounded(Calendar.from_ical(updated), date(now.year + 1, 1, 1))
+        return updated
 
 
 def new_event(uid, title, start, end, weekly=False):
