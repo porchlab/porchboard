@@ -34,7 +34,6 @@ def provider():
 def client_for(row):
     try:
         client = caldav.Client(*json.loads(vault().decrypt(row["secret"])))
-        client.known_lookups = set(json.loads(row["lookups"]))
         return client
     except (InvalidToken, OSError, ValueError, TypeError):
         raise caldav.Reconnect from None
@@ -63,12 +62,30 @@ def allowed(shared, collection):
     )
 
 
-def denied_lookup(client):
-    """Reclassify named denials under the writer lock before reusing data."""
+def lookup_records(client, row, current):
+    """Only complete listings can retire earlier links. Retain newer partial results."""
+    paths = json.loads(current["lookups"])
+    latest = current["lookup_attempt"]
+    if isinstance(paths, list):
+        paths = dict.fromkeys(paths, latest)
+    attempt = row["attempt"]
+    if client.identity and attempt >= latest:
+        if not client.partial:
+            latest = attempt
+            paths = {key: seen for key, seen in paths.items() if seen >= latest}
+        for key in map(household.digest, client.lookup_paths):
+            paths[key] = max(paths.get(key, 0), attempt)
+    return paths, latest
+
+
+def denied_lookup(client, row):
+    """Check both newly resolved links and still-current stored links under lock."""
     if not client or not client.denied_paths:
         return False
-    known = set(json.loads(provider()["lookups"]))
-    return not known.isdisjoint(map(household.digest, client.denied_paths))
+    paths, _ = lookup_records(client, row, provider())
+    return bool(client.lookup_paths & client.denied_paths) or any(
+        household.digest(p) in paths for p in client.denied_paths
+    )
 
 
 def reconcile_ids(client, identity, found, row):
@@ -86,7 +103,7 @@ def reconcile_ids(client, identity, found, row):
     def missing_selections():
         # Evaluate under the revision check's writer lock. The provider uses
         # canonical IDs while upgraded households may still use older keys.
-        if denied_lookup(client):
+        if denied_lookup(client, row):
             yield from shares()
             return
         for selected in g.db.execute("SELECT id,canonical FROM shared"):
@@ -98,19 +115,10 @@ def reconcile_ids(client, identity, found, row):
         # Calendar listing completeness is independent of the verified
         # principal and home links. Merge under the same revision lock.
         current = provider()
-        if denied_lookup(client):
+        if denied_lookup(client, row):
             raise caldav.Reconnect
         if client.identity and current["lookup_attempt"] <= row["attempt"]:
-            # Only a complete listing can supersede an older observation.
-            # Keep paths from newer partial responses that finished first.
-            attempt = row["attempt"]
-            paths = json.loads(current["lookups"])
-            if isinstance(paths, list):
-                paths = dict.fromkeys(paths, current["lookup_attempt"])
-            latest = current["lookup_attempt"] if client.partial else attempt
-            paths = {key: seen for key, seen in paths.items() if seen >= latest}
-            for key in map(household.digest, client.lookup_paths):
-                paths[key] = max(paths.get(key, 0), attempt)
+            paths, latest = lookup_records(client, row, current)
             g.db.execute(
                 "UPDATE provider SET canonical=?,lookups=?,lookup_attempt=?",
                 (identity, json.dumps(paths, sort_keys=True), latest),
@@ -198,7 +206,7 @@ def observe(row, client, found):
     denied = [k for k in shares() if inaccessible(client, k, found)]
     recheck(row["revision"], write=True, observation=(row, denied), client=client)
     with g.db:
-        revoked = denied_lookup(client)
+        revoked = denied_lookup(client, row)
         for key in shares():
             if (revoked or inaccessible(client, key, found)) and g.db.execute(
                 "UPDATE shared SET applied=? WHERE id=? AND applied<?",
@@ -255,7 +263,7 @@ def recheck(
                 and current["account"] == row["account"]
             ):
                 with g.db:
-                    for key in shares() if denied_lookup(client) else denied:
+                    for key in shares() if denied_lookup(client, row) else denied:
                         if g.db.execute(
                             "UPDATE shared SET applied=? WHERE id=? AND applied<?",
                             (row["attempt"], key, row["attempt"]),
@@ -356,7 +364,7 @@ def install(app):
                     identity,
                     encrypted,
                     secrets.token_hex(16),
-                    json.dumps(sorted(client.known_lookups)),
+                    json.dumps(sorted(map(household.digest, client.lookup_paths))),
                 ),
             )
             result = status(found)

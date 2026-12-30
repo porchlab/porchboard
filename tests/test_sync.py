@@ -1498,3 +1498,51 @@ def test_lookup_learned_during_early_denial(tmp_path, monkeypatch):
         result = pending.result().json
         assert result["reconnect"] and not result["events"]
     assert not client.get(SCHEDULE).json["events"]
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_denied_collection_is_current_or_retired_lookup(tmp_path, monkeypatch, current):
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    manager = login(app, owner)
+    phase = "redirect"
+
+    def wrapped(url, method, *args):
+        if phase == "redirect":
+            if url.endswith("/home/"):
+                return 301, {"location": "/home/green/"}, b""
+            if url.endswith("/green/"):
+                return 503, {}, b""
+        if current and phase == "listing":
+            if url.endswith("/principal/"):
+                return 301, {"location": "/resolved/"}, b""
+            if url.endswith("/resolved/"):
+                return server.exchange(
+                    url.replace("/resolved/", server.principal), method, *args
+                )
+        code, headers, body = server.exchange(url, method, *args)
+        if phase == "listing" and url.endswith("/home/"):
+            denial = b"<d:response><d:href>/resolved/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>"
+            if current:
+                return (
+                    code,
+                    {"content-range": "bytes 0-1/10"},
+                    body.replace(b"</d:multistatus>", denial + b"</d:multistatus>"),
+                )
+        return code, headers, body
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    assert manager.get(ENDPOINT + "?discover=1").status_code == 503
+    phase = "listing"
+    if not current:
+        server.access["green"] = "denied"
+    server.queries.clear()
+    result = client.get(SCHEDULE).json
+    if current:
+        assert result["reconnect"] and not result["events"] and not server.queries
+    else:
+        assert not result["reconnect"] and len(result["events"]) == 2
+        assert all(e["calendar"] == "School" for e in result["events"])

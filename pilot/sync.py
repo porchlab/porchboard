@@ -282,7 +282,7 @@ def schedule():
     calendars = []
     attention = reconnect = superseded = False
     with db:
-        if sharing.denied_lookup(client):
+        if sharing.denied_lookup(client, row):
             results = dict.fromkeys(selected, ("reconnect", {}))
         for key, share in selected.items():
             state, objects = results[key]

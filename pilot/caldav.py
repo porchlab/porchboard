@@ -298,7 +298,6 @@ class Client:
         self.denied_paths = set()
         self.legacy_account = self.identity = None
         self.lookup_paths = set()
-        self.known_lookups = set()
         self.partial = False
         self.deadline = time.monotonic() + 11
 
@@ -329,7 +328,6 @@ class Client:
             if (
                 path is None
                 or path in self.lookup_paths
-                or digest(path) in self.known_lookups
                 or path == urlsplit(url).path.rstrip("/") + "/"
             ):
                 raise Reconnect
@@ -443,6 +441,8 @@ class Client:
         parents = set()
 
         def deny_path(path):
+            if path in self.lookup_paths:
+                raise Reconnect
             self.denied_paths.add(path)
             # A diagnostic may refer to the collection or a resource inside it,
             # even if the listing omitted the owning calendar entirely.
@@ -498,7 +498,6 @@ class Client:
                     missing_read = True
                 elif (
                     path in self.lookup_paths
-                    or digest(path) in self.known_lookups
                     or path == urlsplit(actual).path.rstrip("/") + "/"
                 ):
                     raise Reconnect
@@ -601,5 +600,4 @@ class Client:
         self.partial |= not home_ok
         for key in self.incomplete | self.denied:
             found.pop(key, None)
-        self.known_lookups.update(map(digest, self.lookup_paths))
         return account, found
