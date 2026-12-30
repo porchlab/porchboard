@@ -859,3 +859,23 @@ def test_long_uid_fits_submission_budget(board):
     server.files["green"]["two.ics"] = entry("y" * 33000, "Move", v=3)
     large = change(client.get(SCHEDULE).json)
     assert large["reason"] and not large["editor"]
+
+
+@pytest.mark.parametrize("deleting", [True, False])
+def test_reserved_escape_rename_is_comparison_only(board, deleting):
+    server, client, state = board
+    files = server.files["green"]
+    files["a+b.ics"] = files.pop("two.ics")
+    old = change(client.get(SCHEDULE).json)
+    old.update(title="My draft", confirm_delete=True)
+    del files["a+b.ics"]
+    files["a%2Bb.ics"] = entry("two", "Replacement")
+    fresh = change(client.get(SCHEDULE).json, "Replacement")
+    assert fresh["version"] == old["version"] and fresh["resource"] != old["resource"]
+    action = client.delete if deleting else client.put
+    result = action(EVENTS, json=old)
+    assert (
+        result.status_code == 409 and result.json["current"]["title"] == "Replacement"
+    )
+    assert action(EVENTS, json=dict(old, resource=fresh["resource"])).status_code == 409
+    assert not server.mutations

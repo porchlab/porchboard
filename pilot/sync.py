@@ -93,7 +93,9 @@ def report(client, calendar, start, stop):
             or not re.fullmatch(r'(?:W/)?"[^"\x00-\x20\x7f]*"', etag)
         ):
             raise Unavailable
-        yield household.digest(leaf), urlsplit(url).path, etag, raw
+        # Decode only for validation. Escaped reserved characters can
+        # distinguish two different CalDAV resources.
+        yield household.digest(url[len(calendar.url) :]), urlsplit(url).path, etag, raw
 
 
 def fetch(client, calendar, windows, zone, uids):

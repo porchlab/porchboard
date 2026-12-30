@@ -4,6 +4,7 @@ import json
 import re
 import time
 from datetime import date, datetime, timedelta
+from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -86,6 +87,14 @@ def read(client, calendar, url, key, zone):
         raise caldav.Unavailable from None
 
 
+class Location(NamedTuple):
+    url: str
+    key: str
+    uid: str
+    already_sent: bool = False
+    renamed: bool = False
+
+
 def locate(draft, calendar, creating):
     if creating:
         receipt = g.db.execute(
@@ -94,34 +103,30 @@ def locate(draft, calendar, creating):
         if not receipt or receipt["source"] != calendar.id:
             abort(409)
         leaf = receipt["uid"] + ".ics"
-        return (
+        return Location(
             calendar.url + leaf,
             household.digest(leaf),
             receipt["uid"],
             bool(receipt["confirmed"] or receipt["dispatched"]),
         )
+    token = draft.get("locator")
+    if not isinstance(token, str):
+        abort(403)
+    try:
+        record = json.loads(sharing.vault().decrypt(token.encode()))
+    except (ValueError, InvalidToken, OSError):
+        abort(409)
+    if len(record) != 2 or record[0] != sync.locator_binding(draft):
+        abort(409)
+    # Always check the authenticated path, even on cache hits. ETags
+    # identify versions at one URL only.
+    original = record[1]
     item = g.db.execute(
-        "SELECT * FROM resources WHERE source=? AND resource=? AND uid=?",
-        (calendar.id, draft["resource"], draft["uid"]),
+        "SELECT * FROM resources WHERE source=? AND uid=?",
+        (calendar.id, draft["uid"]),
     ).fetchone()
     if not item:
-        token = draft.get("locator")
-        if not isinstance(token, str):
-            return None
-        try:
-            record = json.loads(sharing.vault().decrypt(token.encode()))
-        except (ValueError, InvalidToken, OSError):
-            abort(409)
-        if len(record) != 2 or record[0] != sync.locator_binding(draft):
-            abort(409)
-        # An event can have been renamed and rescheduled. A new path
-        # can inform the comparison but never inherits the old ETag.
-        item = g.db.execute(
-            "SELECT * FROM resources WHERE source=? AND uid=?",
-            (calendar.id, draft["uid"]),
-        ).fetchone()
-        if not item:
-            item = dict(resource=draft["resource"], uid=draft["uid"], path=record[1])
+        item = dict(resource=draft["resource"], uid=draft["uid"], path=original)
     url = caldav.target(calendar.url, item["path"])
     leaf = unquote(url[len(calendar.url) :], errors="strict")
     if (
@@ -129,10 +134,12 @@ def locate(draft, calendar, creating):
         or not leaf
         or "/" in leaf
         or "\\" in leaf
-        or household.digest(leaf) != item["resource"]
+        or household.digest(url[len(calendar.url) :]) != item["resource"]
     ):
         abort(409)
-    return url, item["resource"], item["uid"], False
+    return Location(
+        url, item["resource"], item["uid"], renamed=(urlsplit(url).path != original)
+    )
 
 
 def prepare(draft, zone, previous, uid):
@@ -205,7 +212,7 @@ def remember(draft, url, resource):
 
 
 def send(client, calendar, draft, zone, location, previous, candidate):
-    url, key, uid, already_sent = location
+    url, key, uid = location.url, location.key, location.uid
     creating = request.method == "POST"
     deleting = request.method == "DELETE"
     if creating and previous:
@@ -213,7 +220,7 @@ def send(client, calendar, draft, zone, location, previous, candidate):
             return conflict(previous)
         remember(draft, url, previous)
         return {"ok": True, "reconciled": True}
-    if already_sent:
+    if location.already_sent:
         return {
             "error": "This submission was already attempted. Check Apple Calendar for a move or deletion before creating another event. Nothing was resent."
         }, 409
@@ -340,9 +347,7 @@ def mutate():
     if not sharing.allowed(selected, calendar):
         abort(403)
     location = locate(draft, calendar, creating)
-    if not location:
-        return conflict()
-    url, key, uid, _ = location
+    url, key, uid = location.url, location.key, location.uid
     try:
         previous = read(client, calendar, url, key, zone)
     except caldav.Reconnect:
@@ -357,7 +362,7 @@ def mutate():
         # conflict handling. A later deletion must never cause a replay.
         with g.db:
             sync.observe_uid(uid)
-        location = url, key, uid, True
+        location = location._replace(already_sent=True)
     sharing.recheck(row["revision"], write=True, expected_zone=zone.key)
     claimed = False
     try:
@@ -379,7 +384,8 @@ def mutate():
                 if not previous or previous.uid != uid:
                     return conflict()
                 if (
-                    key != draft["resource"]
+                    location.renamed
+                    or key != draft["resource"]
                     or previous.identity["version"] != draft["version"]
                 ):
                     return conflict(previous)
@@ -397,7 +403,7 @@ def mutate():
                 )
             except (KeyError, TypeError, ValueError, OverflowError):
                 abort(400)
-            if creating and not previous and not location[3]:
+            if creating and not previous and not location.already_sent:
                 # Claim a single dispatch durably. A missing object on retry
                 # could have moved to an unshared collection. Never replay it.
                 g.db.execute("UPDATE submissions SET dispatched=1 WHERE uid=?", (uid,))
