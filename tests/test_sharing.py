@@ -280,7 +280,8 @@ def test_foreground_pending_verification(tmp_path, monkeypatch, page):
         expect(page.locator("#choices")).to_be_empty()
 
 
-def test_denied_manager_call_clears_draft(tmp_path, monkeypatch, page):
+@pytest.mark.parametrize("action", ["#checkSharing", "#zone button", "#member button"])
+def test_denied_manager_call_clears_draft(tmp_path, monkeypatch, page, action):
     _, app, owner, guest = setup(tmp_path, monkeypatch)
     login(app, owner).post(ENDPOINT, json=LOGIN)
     with serve(app) as url:
@@ -294,7 +295,8 @@ def test_denied_manager_call_clears_draft(tmp_path, monkeypatch, page):
         page.context.request.post(
             url + "/api/session", data={"code": guest}, headers={"X-PorchBoard": "1"}
         )
-        page.locator("#checkSharing").click()
+        page.locator("#member input[name=name]").fill("Taylor")
+        page.locator(action).click()
         expect(page.locator("#manage")).to_be_hidden()
         expect(page.locator("#choices")).to_be_empty()
         expect(page.locator("#appPassword")).to_have_value("")

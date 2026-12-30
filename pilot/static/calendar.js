@@ -35,6 +35,11 @@ async function requestJSON(path, method, body, session, signal, order) {
     }
     throw error;
   }
+  if (response.status === 403 && session === sessionVersion &&
+      (path.startsWith('connection') || (method !== 'GET' && ['settings','members'].includes(path)))) {
+    foreground();
+    status.textContent = 'Access denied. Check your role and calendar permissions.';
+  }
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
@@ -102,10 +107,7 @@ function render() {
   }
 }
 
-const clearSharing = sharing(api, button, () => load(focus), () => {
-  foreground();
-  status.textContent = 'Access denied. Check your role and calendar permissions.';
-});
+const clearSharing = sharing(api, button, () => load(focus));
 function hideManager() {
   $('#manage').hidden = true;
   $('#manage').open = false;

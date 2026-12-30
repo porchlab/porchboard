@@ -1,5 +1,5 @@
 // Credentials are sent once to the same-origin server. No browser storage.
-export function sharing(api, button, changed, denied) {
+export function sharing(api, button, changed) {
   const comparable = title => title.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
   const get = id => document.getElementById(id);
   const panel = get('icloud');
@@ -92,7 +92,6 @@ export function sharing(api, button, changed, denied) {
         if (sequence === token+1) notice.textContent = 'Sharing changed or account differs. Check sharing before retrying. Disconnect to switch accounts.';
         return;
       }
-      if (error.status === 403) return denied();
       if (error.status === 424) {
         login.reset();
         list.replaceChildren();
