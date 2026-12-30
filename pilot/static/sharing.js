@@ -20,6 +20,9 @@ export function sharing(api, button, changed) {
   }
 
   function render(value) {
+    // A local status refresh may reveal another manager disconnected.
+    // Preserve edits typed while the initial panel is still opening.
+    if (snapshot && !value.connected) login.reset();
     snapshot = value;
     const selected = new Map(value.shared.map(s => [s.id,s]));
     list.replaceChildren();
@@ -86,7 +89,6 @@ export function sharing(api, button, changed) {
       if (data) data.revision = snapshot?.revision;
       const result = await api('connection'+path, method, data);
       if (token !== sequence) return;
-      if (method === 'DELETE' && !path) login.reset();
       render(result);
       if (method !== 'GET') await changed();
     } catch (error) {

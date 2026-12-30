@@ -332,3 +332,22 @@ def test_duplicate_saved_names_during_outage(tmp_path, monkeypatch, page):
         expect(page.locator("#appleId")).to_have_value("")
         expect(page.locator("#appPassword")).to_have_value("")
         expect(page.locator("#choices")).to_be_empty()
+
+
+def test_remote_disconnect_resets_credentials(tmp_path, monkeypatch, page):
+    _, app, owner, _ = setup(tmp_path, monkeypatch)
+    other = login(app, owner)
+    state = other.post(ENDPOINT, json=LOGIN).json
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("summary").click()
+        expect(page.locator("#disconnect")).to_be_visible()
+        page.locator("#appleId").fill(ACCOUNT)
+        page.locator("#appPassword").fill(PASSWORD)
+        other.delete(ENDPOINT, json=dict(revision=state["revision"]))
+        page.locator("#checkSharing").click()
+        expect(page.locator("#providerStatus")).to_contain_text("No account connected")
+        expect(page.locator("#appleId")).to_have_value("")
+        expect(page.locator("#appPassword")).to_have_value("")
