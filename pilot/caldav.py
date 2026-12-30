@@ -51,14 +51,29 @@ def target(base, href):
 
 def exchange(url, method, headers, body, timeout):
     parts = urlsplit(url)
+    deadline = time.monotonic() + timeout
     conn = HTTPSConnection(parts.hostname, timeout=timeout)
     try:
         conn.request(method, parts.path, body, headers)
         response = conn.getresponse()
-        data = response.read(LIMIT + 1)
+        data = bytearray()
+        while len(data) <= LIMIT:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Unavailable
+            if conn.sock:
+                conn.sock.settimeout(remaining)
+            chunk = response.read1(min(65536, LIMIT + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
         if len(data) > LIMIT or (response.length is not None and response.length != 0):
             raise Unavailable
-        return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+        return (
+            response.status,
+            {k.lower(): v for k, v in response.getheaders()},
+            bytes(data),
+        )
     finally:
         conn.close()
 
@@ -151,11 +166,12 @@ class Client:
             ROOT, "d:current-user-principal", D + "current-user-principal"
         )
         home = self.link(principal, "c:calendar-home-set", C + "calendar-home-set")
-        account = digest(
-            self._credentials[0].casefold()
-            + "\n"
-            + urlsplit(principal).path.rstrip("/")
-        )
+        # iCloud principals use a stable account path. The email used to
+        # authenticate and the numbered serving host can both change.
+        path = urlsplit(principal).path.rstrip("/")
+        if not path:
+            raise Unavailable
+        account = digest(path)
         actual, rows = self.propfind(
             home,
             "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/><c:supported-calendar-component-set/>",

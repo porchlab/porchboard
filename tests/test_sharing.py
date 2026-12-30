@@ -164,3 +164,29 @@ def test_live_access_and_default_tls_port(tmp_path, monkeypatch):
     del server.access["green"]
     assert not member.get(SCHEDULE).json["calendars"]
     assert client.get(ENDPOINT).json["shared"] == selected["shared"]
+
+
+def test_email_change_same_account(tmp_path, monkeypatch):
+    server, app, owner, _ = setup(tmp_path, monkeypatch)
+    client = login(app, owner)
+    state = client.post(ENDPOINT, json=LOGIN).json
+    shared = share(client, state, "Green", "Garden", True).json
+    server.account = "new@example.invalid"
+    data = dict(LOGIN, account=server.account, revision=shared["revision"])
+    assert client.post(ENDPOINT, json=data).json["shared"] == shared["shared"]
+
+
+def test_recover_when_schedule_is_unreachable(tmp_path, monkeypatch, page):
+    _, app, owner, _ = setup(tmp_path, monkeypatch)
+    client = login(app, owner)
+    state = client.post(ENDPOINT, json=LOGIN).json
+    share(client, state, "Green", "Garden", True)
+    with serve(app) as url:
+        page.route("**/api/events?*", lambda r: r.abort())
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        expect(page.locator("#setup")).to_contain_text("unavailable")
+        page.locator("summary").click()
+        page.get_by_text("Stop sharing").click()
+        expect(page.locator("#providerStatus")).to_contain_text("0 shared")

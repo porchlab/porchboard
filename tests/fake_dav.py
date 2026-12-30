@@ -31,6 +31,7 @@ def multi(rows):
 
 class Server:
     def __init__(self):
+        self.account = ACCOUNT
         self.password = PASSWORD
         self.principal = "/123/principal/"
         self.access = {
@@ -47,7 +48,7 @@ class Server:
     def exchange(self, url, method, headers, body, timeout):
         self.calls.append((method, url))
         supplied = base64.b64decode(headers["Authorization"].split()[1]).decode()
-        if supplied != ACCOUNT + ":" + self.password:
+        if supplied != self.account + ":" + self.password:
             return 401, {}, PASSWORD.encode()
         path = urlsplit(url).path
         if method != "PROPFIND":

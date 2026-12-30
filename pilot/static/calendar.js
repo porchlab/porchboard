@@ -153,7 +153,11 @@ async function load(date) {
     focus = date || today;
     const [start, count] = range();
     const [people, schedule] = await Promise.all([
-      api('members'), api('events?start='+start+'&end='+add(start, count))
+      api('members'), api('events?start='+start+'&end='+add(start, count)).catch(error => {
+        if (fictional || error.status === 401 || error.status === 403) throw error;
+        // A slow provider must not block local disconnect and deselection.
+        return {events:[], calendars:[], unavailable:true};
+      })
     ]);
     if (token !== generation) return;
     // Drain focus changes before rendering. Coalesce bursts and fail closed
@@ -187,7 +191,8 @@ async function load(date) {
     $('#role').textContent = settings.role || '';
     if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
     if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
-    $('#setup').textContent = schedule.attention ? 'A calendar needs attention. A manager can check sharing in Household settings.'
+    $('#setup').textContent = schedule.unavailable ? 'Schedule unavailable. Retry or check sharing in Household settings.'
+      : schedule.attention ? 'A calendar needs attention. A manager can check sharing in Household settings.'
       : settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
       ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
       : 'No calendars shared yet. Ask a manager to set up your household.';
@@ -195,6 +200,7 @@ async function load(date) {
     $('#create').disabled = false;
     $('main').hidden = false;
     status.textContent = '';
+    if (schedule.unavailable) status.append(button('Retry', () => load(focus)));
   } catch (error) {
     if (token !== generation) return;
     if (error.status === 422 && fictional) {
