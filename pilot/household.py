@@ -35,7 +35,6 @@ MIGRATIONS = [
     ALTER TABLE shared ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE shared ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE shared ADD COLUMN last_success TEXT;
-    ALTER TABLE provider ADD COLUMN visibility INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE provider ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE coverage(source TEXT REFERENCES shared ON DELETE CASCADE, day TEXT,
       checked TEXT NOT NULL, PRIMARY KEY(source,day));
@@ -46,6 +45,9 @@ MIGRATIONS = [
       FOREIGN KEY(source,resource) REFERENCES resources ON DELETE CASCADE);
     CREATE INDEX by_day ON occurrences(source,day);
     CREATE INDEX by_object ON occurrences(source,resource);
+    """,
+    """
+    ALTER TABLE provider ADD COLUMN visibility INTEGER NOT NULL DEFAULT 0;
     """,
 ]
 

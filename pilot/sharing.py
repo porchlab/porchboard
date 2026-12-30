@@ -72,7 +72,7 @@ def reconcile_ids(client, identity, found, row):
         and row["account"] not in (identity, client.legacy_account)
     ):
         raise caldav.Reconnect
-    recheck(row["revision"], write=True)
+    recheck(row["revision"], write=True, observation=(row, client.denied))
     with g.db:
         g.db.execute(
             "UPDATE provider SET canonical=? WHERE canonical IS NULL", (identity,)
@@ -139,7 +139,8 @@ def inaccessible(client, key, found):
 
 def observe(row, client, found):
     """Persist confirmed revocations even if the manager action later fails."""
-    recheck(row["revision"], write=True)
+    denied = [k for k in shares() if inaccessible(client, k, found)]
+    recheck(row["revision"], write=True, observation=(row, denied))
     with g.db:
         for key in shares():
             if (
@@ -171,7 +172,7 @@ def revision():
     return row["revision"] if row else None
 
 
-def recheck(expected, *, write=False):
+def recheck(expected, *, write=False, observation=None):
     # Discovery runs outside SQLite's writer lock. Verify the session and
     # sharing snapshot again before returning private data or committing.
     g.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -182,6 +183,22 @@ def recheck(expected, *, write=False):
     if not user or user["role"] != g.role:
         abort(401)
     if revision() != expected:
+        # Never publish the obsolete result. An unrelated selection may have
+        # changed while the provider was confirming an access revocation.
+        current = provider()
+        if observation and current:
+            row, denied = observation
+            if (
+                current["secret"] == row["secret"]
+                and current["account"] == row["account"]
+            ):
+                with g.db:
+                    for key in denied:
+                        if g.db.execute(
+                            "UPDATE shared SET applied=? WHERE id=? AND applied<?",
+                            (row["attempt"], key, row["attempt"]),
+                        ).rowcount:
+                            purge(key)
         abort(409)
 
 
@@ -313,7 +330,7 @@ def install(app):
             ):
                 abort(403)
             g.db.execute(
-                """INSERT INTO shared(id,label,edits,member) VALUES(?,?,?,?)
+                """INSERT INTO shared(id,label,edits,member,applied) VALUES(?,?,?,?,(SELECT attempt FROM provider))
                 ON CONFLICT(id) DO UPDATE SET label=excluded.label,edits=excluded.edits,member=excluded.member""",
                 (key, label.strip(), edits, member),
             )

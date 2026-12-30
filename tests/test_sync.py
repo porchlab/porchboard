@@ -588,11 +588,29 @@ def test_named_read_denial_in_home_and_report(tmp_path, monkeypatch):
         )
 
 
+def simulate_lost_response(app):
+    from flask import request
+
+    pending = []
+
+    @app.after_request
+    def disrupt(response):
+        if pending and request.endpoint == pending[0] and response.status_code == 200:
+            pending.pop()
+            response.set_data(b"")
+            response.status_code = 502
+        return response
+
+    return pending
+
+
 def test_lost_deselect_response(tmp_path, monkeypatch, page):
     from conftest import serve
     from playwright.sync_api import expect
 
     _, app, owner, _ = household_calendar(tmp_path, monkeypatch)
+    app = create_app(directory=tmp_path)
+    pending = simulate_lost_response(app)
     with serve(app) as url:
         page.clock.set_fixed_time("2026-03-30T12:00:00Z")
         page.goto(url)
@@ -601,15 +619,12 @@ def test_lost_deselect_response(tmp_path, monkeypatch, page):
         expect(page.locator(".event")).to_have_count(4)
         page.locator("summary").click()
 
-        def drop(route):
-            assert route.fetch().ok
-            route.abort()
-
-        page.route("**/api/connection/*", drop, times=1)
+        pending.append("select_calendar")
         page.locator("#choices p").filter(has_text="Outdoors").get_by_text(
             "Stop sharing"
         ).click()
         expect(page.locator(".event")).to_have_count(2)
+        assert not pending
         expect(page.locator("#upcoming")).not_to_contain_text("Move")
 
 
@@ -1007,3 +1022,75 @@ def test_overlapping_refreshes_preserve_independent_denials_and_retry(
     else:
         assert result.status_code == 409
         assert len(early.get(SCHEDULE).json["events"]) == 4
+
+
+def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    member = login(app, guest)
+    manager = login(app, owner)
+    assert len(member.get(SCHEDULE).json["events"]) == 4
+    state = manager.get(ENDPOINT).json
+    blue = next(s for s in state["shared"] if s["label"] == "School")
+    waiting, release = Event(), Event()
+
+    def wrapped(url, method, *args):
+        if method == "REPORT":
+            if url.endswith("/green/"):
+                return 403, {}, b""
+            waiting.set()
+            assert release.wait(5)
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(member.get, SCHEDULE)
+        assert waiting.wait(5)
+        manager.delete(
+            ENDPOINT + "/" + blue["id"], json=dict(revision=state["revision"])
+        )
+        release.set()
+        assert pending.result().status_code == 409
+    monkeypatch.setattr(caldav, "exchange", lambda *args: (503, {}, b""))
+    assert not member.get(SCHEDULE).json["events"]
+
+
+def test_visibility_upgrade(tmp_path, monkeypatch):
+    with monkeypatch.context() as context:
+        context.setattr(household, "MIGRATIONS", household.MIGRATIONS[:4])
+        path = household.provision(tmp_path)
+    db = household.connect(path)
+    with db:
+        db.execute(
+            "INSERT INTO provider(singleton,account,secret,revision) VALUES(1,'test',X'00','rev')"
+        )
+    db.close()
+    db = household.connect(household.provision(tmp_path))
+    assert db.execute("SELECT visibility FROM provider").fetchone()[0] == 0
+    db.close()
+
+
+def test_lost_schedule_response_after_revocation(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    app = create_app(directory=tmp_path)
+    pending = simulate_lost_response(app)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        expect(page.locator(".event")).to_have_count(4)
+        server.access["green"] = "denied"
+
+        pending.append("schedule")
+        page.locator("#refresh").click()
+        expect(page.locator(".event")).to_have_count(2)
+        assert not pending
+        expect(page.locator("#upcoming")).not_to_contain_text("Move")

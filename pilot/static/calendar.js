@@ -95,6 +95,7 @@ function who(item) {
 function render() {
   const [start, count] = range();
   const days = $('#days');
+  days.hidden = $('#sync').hidden = false;
   days.className = view.value === 'Agenda' ? '' : 'grid';
   days.replaceChildren();
   $('h1').textContent = format(focus, {month:'long', year:'numeric'});
@@ -234,6 +235,12 @@ async function load(date, retryConflict = true) {
     if (schedule.conflict) {
       invalidateSchedule();
       if (retryConflict) return load(date,false);
+    }
+    if (schedule.unavailable && calendarState?.calendars?.length) {
+      // The server may have committed a revocation before the response
+      // was lost. Revalidate before reusing any browser-held data.
+      verifyAfterLoad = true;
+      $('#days').hidden = $('#dashboard').hidden = $('#sync').hidden = true;
     }
     // Drain focus changes before rendering. Coalesce bursts and fail closed
     // if foreground verification cannot settle within the request budget.

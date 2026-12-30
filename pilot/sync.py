@@ -267,7 +267,10 @@ def schedule():
         row = sharing.reserve()
         zone = timezone()
     found, results = refresh(row, selected, windows, zone)
-    sharing.recheck(row["revision"], write=True)
+    denied = [
+        k for k, (state, _) in results.items() if state in ("denied", "reconnect")
+    ]
+    sharing.recheck(row["revision"], write=True, observation=(row, denied))
     if zone != timezone():
         abort(409)
     now = datetime.now(UTC).isoformat()
