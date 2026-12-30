@@ -13,10 +13,6 @@ from .caldav import C, D, Unavailable
 from .ical import Resource
 
 
-class Denied(Unavailable):
-    pass
-
-
 def ranges():
     start, stop = interval()
     windows = [(start, stop)]
@@ -67,10 +63,13 @@ def report(client, calendar, start, stop):
     if code == 403 and caldav.query_error(data):
         raise Unavailable
     if code in (403, 404, 410):
-        raise Denied
-    if code != 207 or "content-range" in headers:
+        raise caldav.ReadDenied
+    if code != 207:
         raise Unavailable
-    for row in caldav.multistatus(data):
+    rows = caldav.multistatus(data, report_url=calendar.url)
+    if "content-range" in headers:
+        raise Unavailable
+    for row in rows:
         if (
             row.find(D + "status") is not None
             or row.find(D + "error") is not None
@@ -117,7 +116,7 @@ def fetch(client, calendar, windows, zone):
         return "ok", objects
     except caldav.Reconnect:
         return "reconnect", {}
-    except Denied:
+    except caldav.ReadDenied:
         return "denied", {}
     except Exception:
         # Provider-controlled XML or ICS failures must never log payloads,

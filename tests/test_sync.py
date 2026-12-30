@@ -543,3 +543,70 @@ def test_sharing_during_member_add_and_collapse(tmp_path, monkeypatch, page):
         pending.pop().continue_()
         expect(page.locator(".event")).to_have_count(2)
         expect(page.locator("#upcoming")).not_to_contain_text("Move")
+
+
+def test_named_read_denial_in_home_and_report(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    error = "<d:error><d:need-privileges><d:resource><d:href>/home/green/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>"
+
+    def wrapped(url, method, *args):
+        if phase == "listing" and url.endswith("/home/"):
+            home = response(
+                "/home/", "<d:resourcetype><d:collection/></d:resourcetype>"
+            ).replace("</d:response>", error + "</d:response>")
+            return multi(
+                home
+                + response(
+                    "/home/blue/", "<d:resourcetype><c:calendar/></d:resourcetype>"
+                )
+                + response(
+                    "/home/green/", "<d:resourcetype><c:calendar/></d:resourcetype>"
+                )
+            )
+        if phase == "report" and method == "REPORT" and url.endswith("/green/"):
+            return multi(
+                "<d:response><d:href>/home/green/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status>"
+                + error
+                + "</d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for scenario in ["listing", "report"]:
+        phase = ""
+        assert len(client.get(SCHEDULE).json["events"]) == 4
+        phase = scenario
+        result = client.get(SCHEDULE).json
+        assert len(result["events"]) == 2 and all(
+            e["calendar"] == "School" for e in result["events"]
+        )
+
+
+def test_lost_deselect_response(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    _, app, owner, _ = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        expect(page.locator(".event")).to_have_count(4)
+        page.locator("summary").click()
+
+        def drop(route):
+            assert route.fetch().ok
+            route.abort()
+
+        page.route("**/api/connection/*", drop, times=1)
+        page.locator("#choices p").filter(has_text="Outdoors").get_by_text(
+            "Stop sharing"
+        ).click()
+        expect(page.locator(".event")).to_have_count(2)
+        expect(page.locator("#upcoming")).not_to_contain_text("Move")

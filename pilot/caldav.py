@@ -86,7 +86,7 @@ def query_error(data):
     return root.tag == D + "error" and error_condition([root]) == "query"
 
 
-def error_condition(errors):
+def error_condition(errors, *, scoped=False):
     known = {
         D + "number-of-matches-within-limits",
         C + "supported-filter",
@@ -97,7 +97,16 @@ def error_condition(errors):
         C + "supported-collation",
         D + "supported-report",
     }
-    tags = {node.tag for error in errors for node in error.iter()}
+    tags = {
+        node.tag
+        for error in errors
+        for node in error.iter()
+        if not (
+            scoped
+            and node.tag == D + "need-privileges"
+            and node.find(".//" + D + "href") is not None
+        )
+    }
     if tags.intersection(
         {
             D + "need-privileges",
@@ -110,7 +119,26 @@ def error_condition(errors):
     return "query" if tags & known else None
 
 
-def multistatus(data, discovery=None):
+class ReadDenied(Unavailable):
+    pass
+
+
+def missing_read_paths(root, base):
+    for diagnostic in root.iter(D + "need-privileges"):
+        for resource in diagnostic.findall(D + "resource") or [diagnostic]:
+            if resource.find(".//" + D + "read") is None:
+                continue
+            links = resource.findall(D + "href")
+            if not links:
+                yield None
+            for link in links:
+                try:
+                    yield urlsplit(target(base, link.text)).path.rstrip("/") + "/"
+                except Unavailable:
+                    yield None
+
+
+def multistatus(data, discovery=None, *, report_url=None):
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
@@ -118,6 +146,31 @@ def multistatus(data, discovery=None):
     if root.tag != D + "multistatus":
         raise Unavailable
     rows = root.findall(D + "response")
+    if report_url:
+        collection = urlsplit(report_url).path.rstrip("/") + "/"
+        if any(
+            path is None or path.startswith(collection)
+            for path in missing_read_paths(root, report_url)
+        ):
+            raise ReadDenied
+        for row in root.findall(D + "response"):
+            status = row.findtext(D + "status", "").split()[1:2]
+            if status not in (["403"], ["404"], ["410"]):
+                continue
+            if (
+                status == ["403"]
+                and error_condition(row.findall(D + "error")) == "query"
+            ):
+                continue
+            for href in row.findall(D + "href"):
+                try:
+                    path = (
+                        urlsplit(target(report_url, href.text)).path.rstrip("/") + "/"
+                    )
+                except Unavailable:
+                    continue
+                if path == collection:
+                    raise ReadDenied
     incomplete = (
         bool((root.text or "").strip())
         or any(
@@ -254,7 +307,8 @@ class Client:
             # The resource status and its resource-type propstat may
             # share diagnostics. Treat all explicit denials as authoritative.
             condition = error_condition(
-                error for part in relevant for error in part.findall(D + "error")
+                (error for part in relevant for error in part.findall(D + "error")),
+                scoped=True,
             )
             codes = {
                 parts[1]
@@ -278,26 +332,13 @@ class Client:
             # Failure to inspect an optional property need not deny access.
             # A missing DAV:read grant explicitly named in any diagnostic does.
             missing_read = False
-            for diagnostic in row.iter(D + "need-privileges"):
-                resources = diagnostic.findall(D + "resource")
-                for resource in resources or [diagnostic]:
-                    if resource.find(".//" + D + "read") is None:
-                        continue
-                    named = resource.findall(D + "href")
-                    if not named:
-                        missing_read = True
-                    for link in named:
-                        try:
-                            path = (
-                                urlsplit(target(actual, link.text)).path.rstrip("/")
-                                + "/"
-                            )
-                        except Unavailable:
-                            self.partial = True
-                            continue
-                        if path == urlsplit(actual).path.rstrip("/") + "/":
-                            raise Reconnect
-                        self.denied.add(digest(account + "\n" + path))
+            for path in missing_read_paths(row, actual):
+                if path is None:
+                    missing_read = True
+                elif path == urlsplit(actual).path.rstrip("/") + "/":
+                    raise Reconnect
+                else:
+                    self.denied.add(digest(account + "\n" + path))
             denied = (
                 missing_read
                 or bool(codes & {"401", "403", "404", "410"})

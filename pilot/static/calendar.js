@@ -13,6 +13,13 @@ export async function api(path, method = 'GET', body) {
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     return await requestJSON(path, method, body, session, controller.signal, ++requestOrder);
+  } catch (error) {
+    if (session === sessionVersion && path.startsWith('connection') && method !== 'GET' &&
+        (!error.status || error.status >= 500)) {
+      invalidateSchedule();
+      void load(focus);
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }
