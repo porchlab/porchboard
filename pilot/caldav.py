@@ -314,6 +314,15 @@ class Client:
             raise Unavailable
         found = {}
         home_ok = False
+
+        def deny_path(path):
+            # A diagnostic may refer to the collection or a resource inside it,
+            # even if the listing omitted the owning calendar entirely.
+            self.denied.add(digest(account + "\n" + path))
+            parent = path.rstrip("/").rpartition("/")[0] + "/"
+            if parent != urlsplit(actual).path.rstrip("/") + "/":
+                self.denied.add(digest(account + "\n" + parent))
+
         for row in rows:
             # Process resource statuses and read denials before optional
             # metadata. An RFC 4918 status can cover several hrefs.
@@ -362,10 +371,14 @@ class Client:
                 elif path == urlsplit(actual).path.rstrip("/") + "/":
                     raise Reconnect
                 else:
-                    self.denied.add(digest(account + "\n" + path))
+                    deny_path(path)
             denied = (
                 missing_read
-                or bool(codes & {"401", "403", "404", "410"})
+                or bool(codes & {"401", "403"})
+                or any(
+                    (node.text or "").split()[1:2] in (["404"], ["410"])
+                    for node in row.findall(D + "status")
+                )
                 or any(
                     not rights.intersection({D + "read", D + "all"})
                     for rights in grants
@@ -393,7 +406,7 @@ class Client:
                 if denied:
                     if is_home:
                         raise Reconnect
-                    self.denied.add(key)
+                    deny_path(urlsplit(url).path)
                 elif len(links) > 1 or codes - {"200"}:
                     self.incomplete.add(key)
                     if is_home:

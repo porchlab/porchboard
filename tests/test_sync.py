@@ -670,3 +670,39 @@ def test_missing_report_property_is_not_collection_removal(tmp_path, monkeypatch
         assert len(result["events"]) == 4 and result["calendars"][0]["stale"]
     body = "<d:response><d:href>/home/green/</d:href><d:status>HTTP/1.1 500 Error</d:status><d:status>HTTP/1.1 410 Gone</d:status></d:response>"
     assert len(client.get(SCHEDULE).json["events"]) == 2
+
+
+def test_event_denial_in_partial_listing_and_type_404(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            return multi(body)
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    home = response("/home/", "<d:resourcetype><d:collection/></d:resourcetype>")
+    blue = response("/home/blue/", "<d:resourcetype><c:calendar/></d:resourcetype>")
+    for code in ("404", "410"):
+        body = (
+            home
+            + blue
+            + response("/home/green/", "<d:resourcetype/>").replace(
+                "200 OK", code + " Missing"
+            )
+        )
+        assert len(client.get(SCHEDULE).json["events"]) == 4
+    body = blue.replace(
+        "</d:response>",
+        "<d:error><d:need-privileges><d:resource><d:href>/home/green/one.ics</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:response>",
+    )
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == 2 and all(
+        e["calendar"] == "School" for e in result["events"]
+    )
