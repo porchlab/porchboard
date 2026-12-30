@@ -1,0 +1,20 @@
+[Unit]
+Description=Encrypt PorchBoard household configuration
+RequiresMountsFor=/var/lib/porchboard /var/backups/porchboard /etc/porchboard
+
+[Service]
+Type=oneshot
+User=porchboard
+Group=porchboard
+WorkingDirectory=/opt/porchboard/current
+Environment=PORCH_DATA=/var/lib/porchboard
+ExecStart=/opt/porchboard/current/.venv/bin/python -B -m pilot.recovery backup --key /etc/porchboard/backup.key /var/backups/porchboard
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/porchboard
+LimitCORE=0
+StandardOutput=null
+StandardError=null

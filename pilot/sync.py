@@ -258,7 +258,11 @@ def snapshot(source, days, share, calendar, state):
         f"SELECT COUNT(*) FROM coverage WHERE source=? AND day IN ({marks})",
         (source, *days),
     ).fetchone()
-    editable = state == "ok" and sharing.allowed(share, calendar)
+    editable = (
+        state == "ok"
+        and not household.recovering(g.db)
+        and sharing.allowed(share, calendar)
+    )
     rows = g.db.execute(
         f"""SELECT DISTINCT entry,path FROM occurrences JOIN resources USING(source,resource)
         WHERE source=? AND day IN ({marks})""",

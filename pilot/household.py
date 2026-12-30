@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
@@ -77,6 +78,10 @@ MIGRATIONS = [
     -- Existing receipts may have been sent before an interrupted restart.
     UPDATE submissions SET dispatched=1;
     """,
+    """
+    -- Only a restore creates a row. The write gate survives restarts.
+    CREATE TABLE recovery (locked INTEGER PRIMARY KEY CHECK(locked=1));
+    """,
 ]
 
 
@@ -86,6 +91,10 @@ def connect(path):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA secure_delete=ON")
     return db
+
+
+def recovering(db):
+    return db.execute("SELECT 1 FROM recovery").fetchone() is not None
 
 
 def provision(directory=None):
@@ -162,6 +171,23 @@ def install(app, directory, secure):
     app.config["DATABASE"] = path
     cookie = "__Host-porch" if secure else "porch"
     lifetime = 7 * 86400
+
+    @app.get("/healthz")
+    def health():
+        try:
+            with closing(
+                sqlite3.connect(
+                    path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1
+                )
+            ) as db:
+                if (
+                    db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+                    and db.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 1
+                ):
+                    return "", 204
+        except sqlite3.Error:
+            pass
+        return "", 503
 
     @app.before_request
     def authorize():
@@ -258,6 +284,7 @@ def install(app, directory, secure):
         return dict(
             timezone=g.db.execute("SELECT timezone FROM settings").fetchone()[0],
             role=g.role,
+            recovering=recovering(g.db),
             session=browser_session(),
             revision=sharing.revision(),
             visibility=sharing.visibility(),

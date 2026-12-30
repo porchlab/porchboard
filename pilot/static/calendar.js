@@ -360,6 +360,7 @@ async function load(date, retryConflict = true, automatic = false) {
     locked = false;
     activeZone = settings.timezone;
     $('#zoneWarning').textContent = zoneWarning;
+    $('#restoreNotice').hidden = !settings.recovering;
     if (schedule.timezone && schedule.timezone !== activeZone) return load(date, true, automatic);
     if (schedule.unavailable && calendarState?.calendars?.length &&
         displayed?.start === start && displayed.stop === add(start,count) &&

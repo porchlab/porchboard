@@ -47,6 +47,9 @@ Use only invented names, places and routines in examples, screenshots and issue 
 
 ## Private pilot
 
+For a private HTTPS host, use the [installation and recovery guide](ops/README.md).
+Only `demo/index.html` belongs on the public site.
+
 From a checkout with [uv](https://docs.astral.sh/uv/) installed, run
 `uv run --locked python -m pilot` and open http://127.0.0.1:8090/.
 The same loopback service serves editable HTML, CSS and JavaScript from
@@ -82,7 +85,8 @@ household. Use an absolute path outside Git with mode 700, owned by the service
 account. Set `PORCH_DATA` consistently for the server and all operator commands.
 The default is `~/.local/share/porchboard`. Startup and the commands below
 initialize an empty household in UTC and run pending SQLite migrations in order.
-Stop the app and back up the directory before upgrading.
+Follow the [encrypted backup and upgrade steps](ops/README.md#upgrade-and-rollback)
+before changing releases.
 
 ```sh
 uv run --locked python -m pilot invite first manager
