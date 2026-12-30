@@ -5,7 +5,6 @@ from copy import deepcopy
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-import recurring_ical_events
 from dateutil.rrule import rrulestr
 from dateutil.tz import datetime_exists
 from icalendar import Calendar
@@ -191,87 +190,109 @@ def period_ends(master, raw_periods):
     return ends
 
 
-def advance_rule(event, lower, overrides):
-    """Skip whole intervals on the expansion copy. The original remains the editor template."""
-    rule = event.get("RRULE")
-    if not rule or rule.get("FREQ", [""])[0] not in ("DAILY", "WEEKLY"):
-        return
-    count = rule.get("COUNT", [None])[0]
-    if count and (
-        set(rule) - {"FREQ", "INTERVAL", "COUNT"}
-        or isinstance(event.start, datetime)
-        and event.start.tzinfo
-        and event.start.tzinfo.utcoffset(None) is None
-    ):
-        # Finite compound rules need their original anchor to count exclusions.
-        return
-    stride = rule.get("INTERVAL", [1])[0] * (7 if rule["FREQ"][0] == "WEEKLY" else 1)
-    # Keep a full interval before the search and allow for cross-zone boundaries,
-    # overlapping spans and detached instances shifted into the requested range.
-    anchor = wall(event.start, lower.tzinfo)
-    earliest = lower.replace(tzinfo=None) - (wall(event.end, lower.tzinfo) - anchor)
-    for slot, override in overrides.items():
-        if "DTSTART" in override:
-            earliest = min(
-                earliest,
-                lower.replace(tzinfo=None)
-                - (wall(override.end, lower.tzinfo) - wall(slot, lower.tzinfo)),
-            )
-    steps = ((earliest - anchor).days - 3) // stride - 1
-    if count:
-        steps = min(steps, count - 1)
-    if steps <= 0:
-        return
-    if count:
-        rule["COUNT"] = [count - steps]
-    for key in ("DTSTART", "DTEND"):
-        if key in event:
-            old = event.pop(key)
-            event.add(
-                key, old.dt + timedelta(days=stride * steps), parameters=old.params
-            )
+def identity(value):
+    # Never compare a UTC clock reading with an unrelated local clock reading.
+    if isinstance(value, datetime) and value.tzinfo:
+        return value.astimezone(UTC)
+    return value
 
 
-def expansion_calendar(calendar, overrides, lower, stop):
-    """Normalize library edge cases on a copy, leaving provider bytes intact."""
-    prepared = deepcopy(calendar)
-    for event in prepared.walk("VEVENT"):
-        if "RECURRENCE-ID" in event:
+def instances(event, key):
+    groups = event.get(key, [])
+    for group in groups if isinstance(groups, list) else [groups]:
+        for item in group.dts:
+            yield item.dt[0] if isinstance(item.dt, tuple) else item.dt
+
+
+def rule_slots(event, lower, stop):
+    """Seek by whole intervals where the remaining count is known."""
+    if "RRULE" not in event:
+        return
+    rule = deepcopy(event["RRULE"])
+    origin = event.start
+    timed = isinstance(origin, datetime)
+    anchor = origin if timed else datetime.combine(origin, time.min)
+    zone = anchor.tzinfo
+    if zone:
+        lower, stop = lower.astimezone(zone), stop.astimezone(zone)
+    else:
+        lower, stop = lower.replace(tzinfo=None), stop.replace(tzinfo=None)
+    if anchor >= stop:
+        return
+    count = rule.pop("COUNT", [None])[0]
+    freq = rule["FREQ"][0]
+    # Density validation limits rules to one candidate per day. COUNT cannot
+    # expire before the upper bound in this case, even across missing hours.
+    if count and count > (stop.date() - anchor.date()).days + 1:
+        count = None
+    simple = not set(rule) - {"FREQ", "INTERVAL"}
+    if freq in ("DAILY", "WEEKLY"):
+        stride = rule.get("INTERVAL", [1])[0] * (7 if freq == "WEEKLY" else 1)
+        if simple and count and count * stride > (stop.date() - anchor.date()).days:
+            count = None
+        if not count or (simple and (not zone or zone.utcoffset(None) is not None)):
+            steps = max(0, (lower.date() - anchor.date()).days // stride - 1)
+            if count:
+                count -= steps
+                if count <= 0:
+                    return
+            anchor += timedelta(days=steps * stride)
+    for slot in rrulestr(rule.to_ical().decode(), dtstart=anchor):
+        if slot >= stop:
+            break
+        if zone and slot != origin and not datetime_exists(slot):
             continue
-        advance_rule(event, lower, overrides)
-        if overrides and "EXDATE" in event:
-            exclusions = event.pop("EXDATE")
-            for group in exclusions if isinstance(exclusions, list) else [exclusions]:
-                group.dts[:] = [item for item in group.dts if item.dt not in overrides]
-                if group.dts:
-                    event.add("EXDATE", group, encode=False)
-        rule = event.get("RRULE")
-        if not rule or not isinstance(event.start, datetime) or not event.start.tzinfo:
-            continue
-        # A gap affects the final date only for finite rules in a changing zone.
-        # At most one slot per day is supported. If COUNT extends beyond the
-        # query regardless of gaps, filter only the returned occurrences below.
-        count = rule.get("COUNT", [None])[0]
-        if (
-            not count
-            or event.start.tzinfo.utcoffset(None) is not None
-            or count
-            > (stop.astimezone(event.start.tzinfo).date() - event.start.date()).days + 1
-        ):
-            continue
-        raw = deepcopy(rule)
-        raw.pop("COUNT", None)
-        valid = skipped = 0
-        for slot in rrulestr(raw.to_ical().decode(), dtstart=event.start):
-            if slot >= stop or valid >= count:
+        if slot >= lower:
+            yield slot if timed else slot.date()
+        if count is not None:
+            count -= 1
+            if count <= 0:
                 break
-            if slot == event.start or datetime_exists(slot):
-                valid += 1
-            else:
-                skipped += 1
-        if skipped:
-            rule["COUNT"] = [count + skipped]
-    return prepared
+
+
+def occurrences(master, overrides, lower, stop):
+    """Apply exclusions and detached instances by original recurrence identity."""
+    if "RECURRENCE-ID" not in master:
+        ranges = sorted(
+            (key, e)
+            for key, e in overrides.items()
+            if str(e["RECURRENCE-ID"].params.get("RANGE", "")).upper()
+            == "THISANDFUTURE"
+        )
+        # Include slots shifted into view and spans overlapping the lower edge.
+        before = master.end - master.start
+        after = timedelta()
+        for _, e in ranges:
+            original = e["RECURRENCE-ID"].dt
+            before = max(before, e.end - original)
+            after = max(after, original - e.start)
+        margin = timedelta(days=2)
+        excluded = {identity(d) for d in instances(master, "EXDATE")}
+        slots = {
+            identity(d): d
+            for d in rule_slots(master, lower - before - margin, stop + after + margin)
+        }
+        for d in instances(master, "RDATE"):
+            slots[identity(d)] = d
+        slots[identity(master.start)] = master.start
+        for key, slot in slots.items():
+            if key in excluded or key in overrides:
+                continue
+            template = master
+            begin = slot
+            for boundary, e in ranges:
+                if boundary > key:
+                    break
+                template = e
+                original = e["RECURRENCE-ID"].dt
+                if isinstance(slot, datetime) and slot.tzinfo:
+                    local = slot.astimezone(original.tzinfo)
+                else:
+                    local = slot
+                begin = e.start + (local - original)
+            yield slot, begin, template
+    for e in overrides.values():
+        yield e["RECURRENCE-ID"].dt, e.start, e
 
 
 class Resource:
@@ -314,7 +335,12 @@ class Resource:
         if len(roots) > 1:
             raise ValueError("Ambiguous series")
         self.master = roots[0] if roots else events[0]
-        self.periods = period_ends(self.master, raw_periods.get(id(self.master), []))
+        self.periods = {
+            identity(k): v
+            for k, v in period_ends(
+                self.master, raw_periods.get(id(self.master), [])
+            ).items()
+        }
         self.uid = str(self.master["UID"])
         self.series = len(events) > 1 or any(
             k in self.master for k in ("RRULE", "RDATE", "RECURRENCE-ID")
@@ -350,85 +376,43 @@ class Resource:
         bounded(self.calendar, stop)
         results = {}
         overrides = {
-            e["RECURRENCE-ID"].dt: e
+            identity(e["RECURRENCE-ID"].dt): e
             for e in self.calendar.walk("VEVENT")
             if "RECURRENCE-ID" in e
         }
-        ranges = sorted(
-            (key, component)
-            for key, component in overrides.items()
-            if str(component["RECURRENCE-ID"].params.get("RANGE", "")).upper()
-            == "THISANDFUTURE"
-        )
         master = self.master
-        dates = master.get("RDATE", [])
-        explicit = {
-            item.dt
-            for group in (dates if isinstance(dates, list) else [dates])
-            for item in group.dts
-            if not isinstance(item.dt, tuple)
-        }
-        explicit.update(self.periods)
-        explicit.update(overrides)
-        explicit.add(master.start)
-        # Search back to the start of any long period still active at the boundary.
-        lower = start - timedelta(days=1) if first > date.min else start
-        for begin, finish in self.periods.items():
-            if wall(finish, self.zone) > start.replace(tzinfo=None):
-                lower = min(lower, wall(begin, self.zone).replace(tzinfo=self.zone))
-        if start.year - lower.year > 120:
-            raise ValueError("Period outside supported limits")
-        prepared = expansion_calendar(self.calendar, overrides, lower, end)
-        for e in recurring_ical_events.of(prepared).between(lower, end):
-            if str(e.get("STATUS", "")).upper() == "CANCELLED":
+        for slot, begin, template in occurrences(master, overrides, start, end):
+            if str(template.get("STATUS", "")).upper() == "CANCELLED":
                 continue
-            # Never synthesize an EXDATE for a nonexistent wall time. It can
-            # alias a valid, independently supplied RDATE in UTC.
-            original = e.get("RECURRENCE-ID")
-            if (
-                original
-                and "RRULE" in master
-                and original.dt not in explicit
-                and isinstance(original.dt, datetime)
-                and original.dt.tzinfo
-                and not datetime_exists(original.dt)
-            ):
-                continue
-            finish = e.end
-            template = master
-            if original:
-                for slot, override in ranges:
-                    if slot > original.dt:
-                        break
-                    template = override
-                template = overrides.get(original.dt, template)
-            if e.start in self.periods and template is master:
-                finish = self.periods[e.start]
+            key = identity(slot)
+            finish = begin + (template.end - template.start)
+            if key in self.periods and template is master:
+                finish = self.periods[key]
             elif (
                 id(template) in self.nominal
-                and isinstance(e.start, datetime)
-                and e.start.tzinfo
+                and isinstance(begin, datetime)
+                and begin.tzinfo
             ):
                 nominal = self.nominal[id(template)]
                 elapsed = template.decoded("DURATION") - nominal
-                finish = ((e.start + nominal).astimezone(UTC) + elapsed).astimezone(
+                finish = ((begin + nominal).astimezone(UTC) + elapsed).astimezone(
                     self.zone
                 )
             elif (
                 "DTEND" in template
                 and isinstance(template.start, datetime)
                 and template.start.tzinfo
-                and isinstance(e.start, datetime)
-                and e.start.tzinfo
+                and isinstance(begin, datetime)
+                and begin.tzinfo
             ):
                 exact = template.end.astimezone(UTC) - template.start.astimezone(UTC)
-                finish = (e.start.astimezone(UTC) + exact).astimezone(self.zone)
+                finish = (begin.astimezone(UTC) + exact).astimezone(self.zone)
             # Compare instants for zoned events. Floating times and dates use the household zone.
             a, b = (
                 v
                 if isinstance(v, datetime) and v.tzinfo
                 else wall(v, self.zone).replace(tzinfo=self.zone)
-                for v in (e.start, finish)
+                for v in (begin, finish)
             )
             if (
                 a.timestamp() >= end.timestamp()
@@ -438,24 +422,14 @@ class Resource:
                 )
             ):
                 continue
-            fields = self.fields(e)
-            fields["end"] = stamp(finish, self.zone)
-            slot = original.dt if original else e.start
-            identity = (
-                slot.astimezone(UTC)
-                if isinstance(slot, datetime) and slot.tzinfo
-                else slot
-            )
-            if identity in results and slot not in overrides:
-                continue
-            results[identity] = dict(
+            fields = self.fields(template)
+            fields.update(start=stamp(begin, self.zone), end=stamp(finish, self.zone))
+            results[key] = dict(
                 **self.identity,
                 **fields,
                 uid=self.uid,
                 series=self.series,
-                recurrence_id=original.dt.isoformat()
-                if self.series and original
-                else None,
+                recurrence_id=slot.isoformat() if self.series else None,
                 reason=self.reason,
                 editor=None if self.reason else self.fields(self.master),
             )

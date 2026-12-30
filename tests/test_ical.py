@@ -295,8 +295,7 @@ def test_nonexistent_slot_and_detached_exclusion():
     assert read(old).reason
 
 
-def test_explicit_date_after_gap_and_fixed_offset(monkeypatch):
-    from pilot import ical
+def test_explicit_date_after_gap_and_fixed_offset():
 
     base = (
         fixture("weekly")
@@ -311,9 +310,6 @@ def test_explicit_date_after_gap_and_fixed_offset(monkeypatch):
     )
     rows = read(extra).between(date(2026, 3, 1), date(2026, 4, 1))
     assert len(rows) == 4 and rows[1]["start"] == "2026-03-08T03:30:00"
-    monkeypatch.setattr(
-        ical, "rrulestr", lambda *a, **k: pytest.fail("Unexpected historical scan")
-    )
     for raw in (
         base.replace(b";COUNT=3", b""),
         base.replace(b"America/New_York", b"UTC"),
@@ -381,3 +377,31 @@ def test_instants_and_bounded_query(monkeypatch):
     rows = series.between(date(2026, 3, 1), date(2026, 3, 8))
     assert len(rows) == 7 and 0 < len(starts) < 40
     assert series.master.start.year == 1910
+    starts.clear()
+    finite = raw.replace(b"UTC", b"America/New_York").replace(
+        b"DAILY", b"DAILY;COUNT=50000"
+    )
+    assert len(read(finite).between(date(2026, 3, 1), date(2026, 3, 8))) == 7
+    assert 0 < len(starts) < 40
+
+
+def test_independent_local_and_utc_slots():
+    raw = (
+        fixture("weekly").split(b"EXDATE")[0]
+        + b"RDATE;TZID=America/New_York:20260301T140000\n"
+    )
+    for exclusion in (b";TZID=America/New_York:20260301T090000", b":20260301T140000Z"):
+        event = read(raw + b"EXDATE" + exclusion + b"\nEND:VEVENT\nEND:VCALENDAR\n")
+        (row,) = event.between(date(2026, 3, 1), date(2026, 3, 2))
+        assert row["start"] == "2026-03-01T14:00:00"
+    detached = (
+        fixture("weekly")
+        .split(b"EXDATE")[1]
+        .split(b"END:VEVENT", 1)[1]
+        .replace(b"20260322", b"20260301")
+        .replace(b"20260323", b"20260302")
+    )
+    rows = read(raw + b"END:VEVENT" + detached).between(
+        date(2026, 3, 1), date(2026, 3, 3)
+    )
+    assert [r["start"] for r in rows] == ["2026-03-01T14:00:00", "2026-03-02T11:00:00"]
