@@ -133,6 +133,11 @@ def status(collections=None):
         connected=provider() is not None,
         revision=revision(),
         shared=list(selected.values()),
+        unmatched=[
+            key
+            for key in selected
+            if collections is not None and key not in collections
+        ],
         calendars=[
             dict(
                 id=c.id,

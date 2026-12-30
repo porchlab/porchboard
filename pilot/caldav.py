@@ -287,6 +287,19 @@ class Client:
             body,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
+        if code == 403 and depth:
+            try:
+                error = ElementTree.fromstring(data, forbid_dtd=True)
+            except (ParseError, DefusedXmlException, LookupError, ValueError):
+                raise Reconnect from None
+            if (
+                error.tag == D + "error"
+                and error_condition([error], scoped=True) != "denied"
+                and any(p is not None for p in missing_read_paths(error, actual))
+            ):
+                # Process a scoped HTTP failure like a partial home listing.
+                self.partial = True
+                return actual, [error]
         if code == 403 and query_error(data):
             raise Unavailable
         if code in (403, 410):
@@ -385,9 +398,19 @@ class Client:
             # Failure to inspect an optional property need not deny access.
             # A missing DAV:read grant explicitly named in any diagnostic does.
             missing_read = False
-            named_read = False
+            independent_403 = any(
+                any(
+                    (status.text or "").split()[1:2] == ["403"]
+                    for status in part.findall(D + "status")
+                )
+                and not any(
+                    path is not None
+                    for error in part.findall(D + "error")
+                    for path in missing_read_paths(error, actual)
+                )
+                for part in relevant
+            )
             for path in missing_read_paths(row, actual):
-                named_read |= path is not None
                 if path == "":
                     self.partial = True
                 elif path is None:
@@ -403,7 +426,7 @@ class Client:
             read_denied = (
                 missing_read
                 or "401" in codes
-                or ("403" in codes and (not named_read or condition == "denied"))
+                or ("403" in codes and (independent_403 or condition == "denied"))
                 or any(
                     not rights.intersection({D + "read", D + "all"})
                     for rights in grants

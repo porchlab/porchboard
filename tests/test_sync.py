@@ -735,6 +735,7 @@ def test_upgrade_from_encoded_principal_and_collection(tmp_path, monkeypatch, ol
     (tmp_path / "provider.key").chmod(0o600)
     db = household.connect(path)
     principal = household.digest("/%3123/principal")
+    manager = household.invite(db, "manager", "manager")
     selection = household.digest(principal + "\n" + old_path)
     guest = household.invite(db, "guest", "member")
     with db:
@@ -761,6 +762,23 @@ def test_upgrade_from_encoded_principal_and_collection(tmp_path, monkeypatch, ol
 
     monkeypatch.setattr(caldav, "exchange", wrapped)
     client = login(create_app(directory=tmp_path), guest)
+    if old_path == "/home/%67reen/":
+        encoded = False
+        # The legacy credential fingerprint may remain encoded while the
+        # collection spelling changes before any alias has been learned.
+        server.principal = "/123/principal/"
+        other = login(client.application, manager)
+
+        def normalized(url, method, *args):
+            code, headers, raw = server.exchange(url, method, *args)
+            return code, headers, raw.replace(b"/123/principal/", b"/%3123/principal/")
+
+        monkeypatch.setattr(caldav, "exchange", normalized)
+        current = other.get(ENDPOINT + "?discover=1").json
+        assert current["unmatched"] == [selection]
+        assert current["shared"][0]["label"] == "Garden"
+        assert not client.get(SCHEDULE).json["events"]
+        monkeypatch.setattr(caldav, "exchange", wrapped)
     for encoded in (True, False):
         result = client.get(SCHEDULE).json
         assert result["events"][0]["source"] == selection
@@ -807,3 +825,34 @@ def test_home_forbidden_for_specific_calendar(tmp_path, monkeypatch):
         e["calendar"] == "School" for e in result["events"]
     )
     assert result["calendars"][0]["stale"]
+
+
+def test_independent_and_http_scoped_failure(tmp_path, monkeypatch):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            diagnostic = '<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/home/green/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>'
+            if phase == "http":
+                return 403, {}, diagnostic.encode()
+            return multi(
+                "<d:response><d:href>/home/blue/</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat><d:propstat><d:prop><d:displayname/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status>"
+                + diagnostic
+                + "</d:propstat></d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    phase = "http"
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == 2 and all(
+        e["calendar"] == "School" for e in result["events"]
+    )
+    phase = "independent"
+    assert not client.get(SCHEDULE).json["events"]

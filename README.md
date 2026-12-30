@@ -183,3 +183,10 @@ and read-only. Incomplete means some dates have no successful result yet.
 Revoked credentials, removed collections and lost read access hide affected
 events. Stop sharing or disconnect to remove the corresponding cached records.
 Switching the household time zone clears cached local times.
+
+When upgrading, use **List iCloud calendars** to verify sharing. Older records
+store only a fingerprint of the calendar address. If the provider changed its
+spelling before the first upgrade sync, a previously selected calendar may
+appear as **Unmatched**. Retry discovery. If it remains unmatched, verify the
+calendar in Apple Calendar, stop sharing the unmatched entry, and explicitly
+share the correct calendar again. PorchBoard never links by title alone.

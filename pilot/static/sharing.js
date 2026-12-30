@@ -75,7 +75,10 @@ export function sharing(api, button, people) {
     }
     for (const share of selected.values()) {
       const row = document.createElement('p');
-      row.append(share.label+' · '+share.id.slice(0,10)+' · Shared ',remove(share));
+      const unmatched = value.unmatched?.includes(share.id);
+      row.append(share.label+' · '+share.id.slice(0,10)+(unmatched
+        ? ' · Unmatched. Retry listing. If the address changed, stop sharing this entry and select the calendar again. '
+        : ' · Shared '),remove(share));
       list.append(row);
     }
   }
