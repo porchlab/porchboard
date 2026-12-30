@@ -30,6 +30,9 @@ def in_zone(value, zone):
 
 
 def unsafe(event, zone):
+    title = str(event.get("SUMMARY", ""))
+    if not title.strip() or len(title) > 180:
+        return "Use Apple Calendar for missing titles or titles longer than 180 characters."
     if any(ch in str(event.get("SUMMARY", "")) for ch in "\r\n"):
         return "Manage multiline titles in Apple Calendar."
     if any(isinstance(event.get(key), list) for key in ("SUMMARY", "DTSTART", "DTEND")):
@@ -87,6 +90,9 @@ def patch_fields(raw, event, keys):
         if unfolded.upper() == b"BEGIN:VEVENT":
             depth = 1
         elif depth and key == "BEGIN":
+            if depth == 1:
+                output.extend(replacements.values())
+                replacements.clear()
             depth += 1
         elif depth and key == "END":
             depth -= 1
@@ -103,22 +109,22 @@ def patch_fields(raw, event, keys):
 
 def bounded(calendar, stop):
     for event in calendar.walk("VEVENT"):
-        for rule in event.get("RRULE"), event.get("EXRULE"):
-            if not rule:
-                continue
-            if isinstance(rule, list) or rule.get("FREQ", [""])[0] not in {
-                "DAILY",
-                "WEEKLY",
-                "MONTHLY",
-                "YEARLY",
-            }:
-                raise ValueError("Unsupported recurrence frequency")
-            if any(
-                len(rule.get(k, [])) > 1 for k in ("BYSECOND", "BYMINUTE", "BYHOUR")
-            ):
-                raise ValueError("Recurrence too dense")
-            if rule.get("INTERVAL", [1])[0] < 1 or (stop.year - event.start.year) > 120:
-                raise ValueError("Recurrence outside supported limits")
+        if "EXRULE" in event:
+            raise ValueError("Unsupported legacy EXRULE")
+        rule = event.get("RRULE")
+        if not rule:
+            continue
+        if isinstance(rule, list) or rule.get("FREQ", [""])[0] not in {
+            "DAILY",
+            "WEEKLY",
+            "MONTHLY",
+            "YEARLY",
+        }:
+            raise ValueError("Unsupported recurrence frequency")
+        if any(len(rule.get(k, [])) > 1 for k in ("BYSECOND", "BYMINUTE", "BYHOUR")):
+            raise ValueError("Recurrence too dense")
+        if rule.get("INTERVAL", [1])[0] < 1 or (stop.year - event.start.year) > 120:
+            raise ValueError("Recurrence outside supported limits")
 
 
 def nominal_days(value):
@@ -136,8 +142,10 @@ def duration_parts(raw, events):
     components = []
     index = -1
     for line in re.sub(rb"\r?\n[ \t]", b"", raw).splitlines():
-        name, _, value = line.partition(b":")
-        name = name.partition(b";")[0].upper()
+        name = re.split(b"[;:]", line, 1)[0].upper()
+        if name not in {b"BEGIN", b"END", b"DURATION", b"RDATE"}:
+            continue
+        value = Contentline.from_ical(line).parts()[2].encode()
         if name == b"BEGIN":
             components.append(value.upper())
             if value.upper() == b"VEVENT":

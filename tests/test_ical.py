@@ -235,3 +235,19 @@ def test_whitespace_on_time_edit():
     item["start"] = "2026-03-03T22:00"
     assert client.put("/api/events", json=item).status_code == 200
     assert b"SUMMARY:  Mill visit  \r\n" in resources["mill"]
+
+
+def test_property_boundaries():
+    changed = read(fixture("alarm")).rewrite("Renamed")
+    assert changed.index(b"SUMMARY:Renamed") < changed.index(b"BEGIN:VALARM")
+    assert "180" in read(fixture("alarm").replace(b"Mill visit", b"x" * 181)).reason
+    raw = fixture("weekly").split(b"EXDATE")[0]
+    end = b"END:VEVENT\nEND:VCALENDAR\n"
+    quoted = (
+        raw + b'RDATE;X-URL="https://example.invalid/calendar":20260302T140000Z\n' + end
+    )
+    assert len(read(quoted).between(date(2026, 3, 2), date(2026, 3, 3))) == 1
+    with pytest.raises(ValueError, match="EXRULE"):
+        read(raw + b"EXRULE:FREQ=WEEKLY;BYDAY=SU\n" + end).between(
+            date(2026, 3, 1), date(2026, 3, 3)
+        )
