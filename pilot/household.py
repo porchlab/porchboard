@@ -35,6 +35,7 @@ MIGRATIONS = [
     ALTER TABLE shared ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE shared ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE shared ADD COLUMN last_success TEXT;
+    ALTER TABLE provider ADD COLUMN visibility INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE provider ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE coverage(source TEXT REFERENCES shared ON DELETE CASCADE, day TEXT,
       checked TEXT NOT NULL, PRIMARY KEY(source,day));
@@ -216,6 +217,7 @@ def install(app, directory, secure):
             timezone=g.db.execute("SELECT timezone FROM settings").fetchone()[0],
             role=g.role,
             revision=sharing.revision(),
+            visibility=sharing.visibility(),
             remaining=max(0, g.expires - time.time()),
         )
 

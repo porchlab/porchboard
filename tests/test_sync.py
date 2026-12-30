@@ -964,3 +964,46 @@ def test_reconnect_after_discovery_purge(tmp_path, monkeypatch, page):
         page.locator("#appPassword").fill(server.password)
         page.locator("#connectButton").click()
         expect(page.locator(".event")).to_have_count(4)
+
+
+@pytest.mark.parametrize("deny", [True, False])
+def test_overlapping_refreshes_preserve_independent_denials_and_retry(
+    tmp_path, monkeypatch, deny
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    early, late = login(app, guest), login(app, guest)
+    if deny:
+        assert len(early.get(SCHEDULE).json["events"]) == 4
+    waiting, release = Event(), Event()
+
+    def wrapped(url, method, headers, body, timeout):
+        if method == "REPORT":
+            march = b"20260228T" in body
+            if march:
+                waiting.set()
+                assert release.wait(5)
+            if deny:
+                return (403 if march == url.endswith("/green/") else 503), {}, b""
+        return server.exchange(url, method, headers, body, timeout)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(early.get, SCHEDULE)
+        assert waiting.wait(5)
+        assert (
+            late.get("/api/events?start=2026-04-01&end=2026-05-01").status_code == 200
+        )
+        release.set()
+        result = pending.result()
+    if deny:
+        assert result.status_code == 200
+        monkeypatch.setattr(caldav, "exchange", lambda *args: (503, {}, b""))
+        assert not late.get(SCHEDULE).json["events"]
+    else:
+        assert result.status_code == 409
+        assert len(early.get(SCHEDULE).json["events"]) == 4

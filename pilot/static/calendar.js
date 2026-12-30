@@ -50,14 +50,14 @@ async function requestJSON(path, method, body, session, signal, order) {
   const value = await response.json();
   // A panel can close while the server is still changing sharing.
   if (session === sessionVersion && path.startsWith('connection') &&
-      ([409,424].includes(response.status) || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision)))) {
+      ([409,424].includes(response.status) || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision || value.visibility !== displayed?.visibility)))) {
     invalidateSchedule();
     void load(focus);
   }
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
-    if (displayed && value.revision !== displayed.revision && order >= lastVerified) invalidateSchedule();
+    if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility) && order >= lastVerified) invalidateSchedule();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
   }
@@ -244,7 +244,7 @@ async function load(date, retryConflict = true) {
       const started = Date.now();
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
-      if (current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision) {
+      if (current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision || current.visibility !== settings.visibility) {
         return load(date);
       }
     }
@@ -254,7 +254,7 @@ async function load(date, retryConflict = true) {
     if (schedule.timezone && schedule.timezone !== activeZone) return load(date);
     if (schedule.unavailable && calendarState?.calendars?.length &&
         displayed?.start === start && displayed.stop === add(start,count) &&
-        displayed.zone === activeZone && displayed.revision === settings.revision &&
+        displayed.zone === activeZone && displayed.revision === settings.revision && displayed.visibility === settings.visibility &&
         displayed.today === today && displayed.role === settings.role) {
       schedule.calendars = calendarState.calendars.map(c => ({...c, stale:true, editable:false}));
       schedule.events = calendarState.events.map(e => ({...e, editor:null, reason:'Stale calendar. Refresh before editing.'}));
@@ -266,7 +266,7 @@ async function load(date, retryConflict = true) {
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
-    displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:settings.revision, today, role:settings.role};
+    displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
@@ -555,7 +555,7 @@ async function checkSession() {
       if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
       if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
-      if (settings.revision !== displayed?.revision || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
+      if (settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
   }

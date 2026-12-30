@@ -273,7 +273,7 @@ def schedule():
     now = datetime.now(UTC).isoformat()
     events = []
     calendars = []
-    attention = reconnect = False
+    attention = reconnect = superseded = False
     with db:
         for key, share in selected.items():
             state, objects = results[key]
@@ -286,6 +286,7 @@ def schedule():
                     (row["attempt"], key, row["attempt"]),
                 ).rowcount
             ):
+                superseded |= state == "ok"
                 state = "stale"
             blocked = db.execute(
                 "SELECT blocked FROM shared WHERE id=?", (key,)
@@ -293,10 +294,7 @@ def schedule():
             if state in ("denied", "reconnect") or blocked and state != "ok":
                 attention = True
                 reconnect |= state == "reconnect"
-                if sharing.purge(key):
-                    db.execute(
-                        "UPDATE provider SET revision=lower(hex(randomblob(16)))"
-                    )
+                sharing.purge(key)
                 continue
             if state == "ok":
                 replace(key, days, objects, now)
@@ -306,7 +304,13 @@ def schedule():
             info, items = snapshot(key, days, share, found.get(key), state)
             calendars.append(info)
             events.extend(items)
+        visibility = sharing.visibility()
+    if superseded:
+        # Commit other sources' independent denials before requesting a retry.
+        abort(409)
     return dict(
+        visibility=visibility,
+        revision=row["revision"],
         events=events,
         calendars=calendars,
         attention=attention,

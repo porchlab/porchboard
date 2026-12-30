@@ -118,7 +118,13 @@ def purge(source):
     resources = g.db.execute("DELETE FROM resources WHERE source=?", (source,)).rowcount
     days = g.db.execute("DELETE FROM coverage WHERE source=?", (source,)).rowcount
     g.db.execute("UPDATE shared SET blocked=1 WHERE id=?", (source,))
-    return resources or days
+    if resources or days:
+        g.db.execute("UPDATE provider SET visibility=visibility+1")
+
+
+def visibility():
+    row = provider()
+    return row["visibility"] if row else 0
 
 
 def inaccessible(client, key, found):
@@ -135,7 +141,6 @@ def observe(row, client, found):
     """Persist confirmed revocations even if the manager action later fails."""
     recheck(row["revision"], write=True)
     with g.db:
-        changed = False
         for key in shares():
             if (
                 inaccessible(client, key, found)
@@ -144,9 +149,7 @@ def observe(row, client, found):
                     (row["attempt"], key, row["attempt"]),
                 ).rowcount
             ):
-                changed |= bool(purge(key))
-        if changed:
-            g.db.execute("UPDATE provider SET revision=?", (secrets.token_hex(16),))
+                purge(key)
         return revision()
 
 
@@ -187,6 +190,7 @@ def status(collections=None):
     return dict(
         connected=provider() is not None,
         revision=revision(),
+        visibility=visibility(),
         shared=list(selected.values()),
         unmatched=[
             key
