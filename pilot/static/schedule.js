@@ -30,6 +30,17 @@ export function showDate(link, date, label, count, today, month, spillover) {
   }
 }
 
+// Narrow Month hides appointment buttons. Their date stays usable after rotation.
+export function focusCalendar(key, preventScroll = false) {
+  const match = Array.from(document.querySelectorAll('[data-calendar-focus]'))
+    .find(node => node.dataset.calendarFocus === key);
+  const available = node => node?.getClientRects().length && !node.disabled && !node.closest('[inert]');
+  const date = match?.closest('section')?.querySelector('.date');
+  const target = available(match) ? match : available(date) ? date : document.querySelector('#view');
+  target.focus({preventScroll});
+  if (!preventScroll) target.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+
 export function setupSchedule() {
   const theme = document.querySelector('#theme');
   function dark(mode) {

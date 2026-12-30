@@ -1,3 +1,5 @@
+import {focusCalendar} from './schedule.js';
+
 // Keep the version and destination opened by the user separate from later refreshes.
 const $ = selector => document.querySelector(selector);
 const dialog = $('dialog');
@@ -43,11 +45,7 @@ export function eventEditor(api, refresh, verify) {
     active = pending = null;
     $('#pendingDraft').hidden = true;
     dialog.close();
-    if (restore && opener) {
-      const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))
-        .find(node => node.dataset.calendarFocus === opener && node.getClientRects().length && !node.disabled);
-      (control || $('#view')).focus({preventScroll:true});
-    }
+    if (restore && opener) focusCalendar(opener);
     form.reset();
     for (const field of form.elements) field.disabled = false;
     fields.source.replaceChildren();

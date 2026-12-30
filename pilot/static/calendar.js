@@ -1,6 +1,6 @@
 import {eventEditor} from './editor.js';
 import {sharing} from './sharing.js';
-import {setupSchedule, showAppointment, showDate} from './schedule.js';
+import {focusCalendar, setupSchedule, showAppointment, showDate} from './schedule.js';
 
 setupSchedule();
 
@@ -195,12 +195,7 @@ function render(previousFocus) {
     }
     days.append(cell);
   }
-  if (focused) {
-    const next = Array.from(document.querySelectorAll('[data-calendar-focus]'))
-      .find(control => control.dataset.calendarFocus === focused);
-    const visibleControl = next?.getClientRects().length ? next : next?.closest('section')?.querySelector('.date');
-    (visibleControl || $('#view')).focus({preventScroll:true});
-  }
+  if (focused) focusCalendar(focused,true);
   $('#empty').textContent = total || incomplete ? '' : 'No events in this view.';
 }
 
@@ -568,9 +563,7 @@ const editor = eventEditor(api, async (date,createdFor,opener,showDay) => {
   if (showDay) return openDay(date);
   await load(date);
   if (opener && session && session === displayed?.session && document.activeElement === document.body) {
-    const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))
-      .find(node => node.dataset.calendarFocus === opener && node.getClientRects().length && !node.disabled);
-    (control || $('#view')).focus({preventScroll:true});
+    focusCalendar(opener);
   }
 }, () => { if (displayed && !displayed.fictional) void checkSession(); });
 
