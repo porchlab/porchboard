@@ -266,4 +266,6 @@ review the draft and submit it yourself. There is no background write queue.
 A temporary lock hides household data and only resumes a draft after verifying
 the same session and calendar access. Sign-out clears the view and stops
 refreshes. Run the simulated two-browser scenarios with
-`uv run --locked python -m pytest tests/test_refresh.py`.
+`uv run --locked python -m pytest tests/test_refresh.py`. Before daily use,
+complete the [real-device sync checklist](ops/device-checklist.md) using
+disposable calendars and separate browser sessions.
