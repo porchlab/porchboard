@@ -506,7 +506,10 @@ class Resource:
         if rule.get("BYDAY"):
             text += " · " + ", ".join(map(str, rule["BYDAY"]))
         if rule.get("UNTIL"):
-            text += " · until " + str(rule["UNTIL"][0])[:10]
+            cutoff = rule["UNTIL"][0]
+            text += " · until " + cutoff.isoformat()
+            if isinstance(cutoff, datetime) and not cutoff.tzinfo:
+                text += " (local time)"
         if partial:
             text += (
                 " · Partial summary. Review recurrence and exceptions in Apple Calendar"

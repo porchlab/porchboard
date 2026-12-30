@@ -17,6 +17,7 @@ export function eventEditor(api, refresh, verify) {
   let active, pending;
   function close() {
     active = pending = null;
+    $('#pendingDraft').hidden = true;
     dialog.close();
     form.reset();
     for (const field of form.elements) field.disabled = false;
@@ -38,10 +39,15 @@ export function eventEditor(api, refresh, verify) {
   }
 
   function resume(schedule, displayed, people) {
-    if (!pending || schedule.unavailable) return;
+    if (!pending) return;
     const saved = pending;
-    pending = null;
     const calendar = schedule.calendars?.find(c => c.id === saved.source);
+    if (schedule.unavailable || calendar?.stale) {
+      $('#pendingDraft').hidden = false;
+      return;
+    }
+    $('#pendingDraft').hidden = true;
+    pending = null;
     if (!calendar) return;
     const {item, opened, submission, saving} = saved.context;
     const person = people.find(p => p.id === calendar.member)?.name || 'Everyone';
@@ -96,6 +102,10 @@ export function eventEditor(api, refresh, verify) {
 
   function open(item, opened, choices, filter, person) {
     if (active || (!opened.fictional && !item && !choices.length)) return;
+    if (pending) {
+      if (!window.confirm('Discard your hidden draft to open a different event? Check iCloud before creating another copy.')) return;
+      close();
+    }
     const readOnly = !!item && (!item.editor || !!item.reason);
     active = {item, opened, readOnly, choices, saving:false};
     const values = item?.editor || item;

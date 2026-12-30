@@ -426,8 +426,9 @@ def test_lost_write_grant_keeps_draft(tmp_path, monkeypatch, page):
         assert not server.mutations
 
 
-@pytest.mark.parametrize("change_zone", [False, True])
-def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, change_zone):
+@pytest.mark.parametrize("failure", ["schedule", "zone", "provider"])
+def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, failure):
+    change_zone = failure == "zone"
     from conftest import serve
     from playwright.sync_api import expect
 
@@ -465,9 +466,17 @@ def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, change_zone):
                 ).status_code
                 == 200
             )
-        page.route("**/api/events?*", lambda route: route.abort(), times=1)
+        if failure == "provider":
+            server.failures["green"] = 503
+        else:
+            page.route("**/api/events?*", lambda route: route.abort(), times=1)
         page.evaluate("window.dispatchEvent(new Event('focus'))")
-        expect(page.locator("#setup")).to_contain_text("Schedule unavailable")
+        expect(page.locator("#pendingDraft")).to_be_visible()
+        if failure == "provider":
+            expect(page.locator("#sync")).to_contain_text("Stale")
+            server.failures.clear()
+        else:
+            expect(page.locator("#setup")).to_contain_text("Schedule unavailable")
         expect(page.locator("dialog")).not_to_be_visible()
         page.locator("#refresh").click()
         expect(page.locator("dialog")).to_be_visible()
@@ -480,3 +489,16 @@ def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, change_zone):
                 page.locator("dialog .primary").click()
             assert retry.value.post_data_json["submission"] == submissions[0]
             expect(page.locator("dialog")).not_to_be_visible()
+
+
+@pytest.mark.parametrize("time", ["080000", "100000"])
+def test_precise_series_cutoff(board, time):
+    server, client, state = board
+    _, raw = server.files["green"]["two.ics"]
+    raw = raw.replace(
+        b"END:VEVENT",
+        f"RRULE:FREQ=WEEKLY;UNTIL=20260406T{time}Z\r\nEND:VEVENT".encode(),
+    )
+    server.files["green"]["two.ics"] = '"2"', raw
+    result = client.put(EVENTS, json=change(state)).json
+    assert f"2026-04-06T{time[:2]}:00:00+00:00" in result["current"]["recurrence"]
