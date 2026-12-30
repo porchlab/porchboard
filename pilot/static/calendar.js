@@ -534,8 +534,11 @@ function move(n) {
 $('#previous').onclick = () => move(-1);
 $('#next').onclick = () => move(1);
 $('#today').onclick = async () => {
+  const previous = document.activeElement;
   await load();
-  if (!loading && focus === today) $('#days [aria-current=date]')?.focus();
+  if (!loading && focus === today && document.activeElement === previous) {
+    $('#days [aria-current=date]')?.focus();
+  }
 };
 $('#verifySession').onclick = () => { if (!loading && locked) void load(wake?.focus); };
 $('#exitSession').onclick = () => $('#signout').click();

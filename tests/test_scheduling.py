@@ -186,3 +186,46 @@ def test_crowded_day_and_themes(tmp_path, monkeypatch, page):
         fits(page)
         expect(page.get_by_text("Reset demo")).to_have_count(0)
         expect(page.locator("body")).not_to_contain_text("Observatory visit")
+
+
+def test_slow_today_and_long_calendar(tmp_path, monkeypatch, page):
+    from fake_dav import ENDPOINT
+    from test_access import login
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    state = manager.get(ENDPOINT).json
+    key = next(c["id"] for c in state["shared"] if c["label"] == "Outdoors")
+    assert (
+        manager.put(
+            ENDPOINT + "/" + key,
+            json=dict(label="W" * 80, member=1, edits=True, revision=state["revision"]),
+        ).status_code
+        == 200
+    )
+    with serve(app) as url:
+        enter(page, url, guest)
+        river = page.locator("#members").get_by_text("River")
+        river.click()
+        expect(river).to_have_attribute("aria-pressed", "true")
+        assert river.evaluate(
+            "b => getComputedStyle(b,'::before').borderLeftStyle === 'solid'"
+        )
+        for area in ["#upcoming", "#days"]:
+            details = (
+                page.locator(area + " button small").filter(has_text="River").first
+            )
+            expect(details).to_be_visible()
+            assert details.evaluate(
+                "el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight"
+            )
+        pending = []
+        page.route("**/api/events?*", lambda r: pending.append(r), times=1)
+        page.locator("#today").focus()
+        with page.expect_request("**/api/events?*"):
+            page.keyboard.press("Enter")
+        page.keyboard.press("Tab")
+        expect(page.locator("#next")).to_be_focused()
+        pending.pop().continue_()
+        expect(page.locator("#days")).to_have_attribute("aria-busy", "false")
+        expect(page.locator("#next")).to_be_focused()

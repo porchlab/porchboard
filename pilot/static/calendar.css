@@ -24,6 +24,10 @@ button,select,input { font:inherit; color:inherit; border:1px solid var(--line);
   padding:.55rem .85rem; border-radius:.85rem; min-height:44px; min-width:0; max-width:100% }
 button,select,summary { cursor:pointer }
 button:hover { border-color:var(--accent) }
+#members [aria-pressed=true]::before {
+  content:""; display:inline-block; width:.62em; height:.32em; margin:0 .55em .2em 0;
+  border-left:.14em solid; border-bottom:.14em solid; transform:rotate(-45deg);
+}
 button:disabled { cursor:default }
 .primary,#members [aria-pressed=true] { background:var(--accent); color:var(--paper); border-color:var(--accent) }
 :focus-visible { outline:3px solid var(--accent); outline-offset:2px }
@@ -56,7 +60,7 @@ input[type=color] { width:6rem; padding:.25rem }
 .stamp { font-size:.85rem; font-variant-numeric:tabular-nums; color:var(--accent); font-weight:600 }
 button small { font-size:.84rem; color:var(--muted) }
 .event strong,#upcoming strong,.event small,#upcoming small { display:block }
-#upcoming strong,#upcoming small,.month .event strong,.month .event small {
+#upcoming strong,.month .event strong {
   text-overflow:ellipsis; overflow:hidden; white-space:nowrap;
 }
 #days { margin-top:1.25rem; display:grid; gap:1px; border:1px solid var(--line); background:var(--line); border-radius:16px; overflow:clip }
@@ -67,6 +71,7 @@ section.outside { background:var(--bg) }
 section.today { box-shadow:inset 0 4px var(--accent) }
 .date { display:flex; gap:.45rem; align-items:center; justify-content:space-between; width:100%; font-weight:650;
   scroll-margin:1rem; padding:.3rem .6rem; background:transparent; border:1px solid transparent; text-align:left }
+.date[aria-current] span { text-decoration:underline; text-underline-offset:.2em }
 .date[aria-current] { background:var(--accent); color:var(--paper) }
 .date[aria-current] small { color:inherit }
 .event { display:block; width:100%; text-align:left; margin:.45rem 0; background:var(--soft); border-radius:.7rem }
