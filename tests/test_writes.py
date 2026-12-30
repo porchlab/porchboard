@@ -15,6 +15,7 @@ def draft(state):
     return dict(
         source=next(c["id"] for c in state["calendars"] if c["editable"]),
         revision=state["revision"],
+        session=state["session"],
         timezone=state["timezone"],
         submission=str(uuid4()),
         title="Art club",
@@ -34,6 +35,7 @@ def change(state, title="Move"):
         **item,
         **(item["editor"] or {}),
         "revision": state["revision"],
+        "session": state["session"],
         "timezone": state["timezone"],
     }
 
@@ -106,7 +108,9 @@ def test_lost_create_response(tmp_path, monkeypatch, fail_check):
     result = client.post(EVENTS, json=data)
     assert result.status_code == (503 if fail_check else 201)
     monkeypatch.setattr(caldav, "exchange", server.exchange)
-    again = login(create_app(directory=tmp_path), guest)
+    again = create_app(directory=tmp_path).test_client()
+    again.environ_base["HTTP_X_PORCHBOARD"] = "1"
+    again.set_cookie("porch", client.get_cookie("porch").value)
     assert again.post(EVENTS, json=data).json["reconciled"]
     assert len(server.mutations) == 1
     assert (
@@ -313,10 +317,16 @@ def test_keep_conflicting_draft(tmp_path, monkeypatch, page):
         page.locator(".event").filter(has_text="Move").click()
         title = page.get_by_label("Event title")
         title.fill("Keep this draft")
-        server.files["green"]["two.ics"] = entry("two", "Other device", v=2)
+        server.files["green"]["two.ics"] = entry(
+            "two", "Other device", "2026-03-30T14:00:30", v=2
+        )
         page.locator("dialog .primary").click()
         expect(page.locator("#comparison")).to_contain_text("Other device")
+        expect(page.locator("#comparison")).to_contain_text("14:00:30")
         expect(title).to_have_value("Keep this draft")
+        # Restore minute precision remotely before checking a separate
+        # write-grant change. Second-precision events are view-only.
+        server.files["green"]["two.ics"] = entry("two", "Other device", v=3)
         page.locator("#cancel").click()
         page.locator(".event").filter(has_text="Other device").click()
         title.fill("Revised")
@@ -638,3 +648,17 @@ def test_new_editor_after_peer_signin(tmp_path, monkeypatch, page):
             page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(title).to_be_visible()
         expect(title).to_have_value("New session")
+
+
+def test_mismatched_session_cannot_submit(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    state = login(app, guest).get(SCHEDULE).json
+    replacement = login(app, guest)
+    server.calls.clear()
+    for action, data in [
+        (replacement.post, draft(state)),
+        (replacement.put, change(state)),
+        (replacement.delete, dict(change(state), confirm_delete=True)),
+    ]:
+        assert action(EVENTS, json=data).json["session_changed"]
+    assert not server.calls

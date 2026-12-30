@@ -269,6 +269,11 @@ def send(client, calendar, draft, zone, location, previous, candidate):
 
 def mutate():
     draft = household.payload()
+    if draft.get("session") != household.browser_session():
+        return {
+            "error": "The browser session changed. Verify access again.",
+            "session_changed": True,
+        }, 409
     source = draft.get("source")
     if not isinstance(source, str) or not re.fullmatch("[0-9a-f]{64}", source):
         abort(400)

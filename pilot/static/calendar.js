@@ -48,6 +48,10 @@ async function requestJSON(path, method, body, session, signal, order) {
     status.textContent = 'Access denied. Check your role and calendar permissions.';
   }
   const value = await response.json();
+  if (session === sessionVersion && path === 'events' && value.session_changed && order >= lastVerified) {
+    editor.close();
+    lockCalendar();
+  }
   // A panel can close while the server is still changing sharing.
   if (session === sessionVersion && path.startsWith('connection') &&
       ([409,424].includes(response.status) || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision || value.visibility !== displayed?.visibility)))) {

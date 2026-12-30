@@ -7,7 +7,7 @@ const alert = $('dialog [role=alert]');
 const submit = $('dialog .primary');
 
 function describe(event) {
-  const stamp = value => event.all_day ? value.slice(0,10) : value.slice(0,16).replace('T',' ');
+  const stamp = value => event.all_day ? value.slice(0,10) : value.replace(/:00$/, '').replace('T',' ');
   return event.title + ' · ' + stamp(event.start) + ' – ' + stamp(event.end)
     + (event.all_day ? ' · All day' : '') + (event.series ? ' · '+(event.recurrence || 'Series') : '')
     + (event.reason ? ' · Read-only. '+event.reason : '');
@@ -165,7 +165,7 @@ export function eventEditor(api, refresh, verify) {
     const draft = {
       title:fields.title.value, start:fields.start.value, end:fields.end.value,
       all_day:fields.all_day.checked, weekly:fields.weekly.checked,
-      revision:opened.revision, timezone:opened.zone, confirm_delete:deleting
+      session:opened.session, revision:opened.revision, timezone:opened.zone, confirm_delete:deleting
     };
     if (item) Object.assign(draft, {source:item.source, uid:item.uid, resource:item.resource,
       version:item.version, whole_series:item.series, view_start:opened.start, view_stop:opened.stop});
