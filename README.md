@@ -106,3 +106,26 @@ is for loopback development only. For a private HTTPS reverse proxy, start with
 `uv run --locked python -m pilot --secure` to require Secure, host-only cookies.
 Never expose the HTTP listener directly.
 Device navigation and filters stay in browser memory.
+
+### Calendar resources
+
+`pilot/ical.py` reads one CalDAV resource at a time. Pass the original bytes,
+source, resource identity, version and household zone to `Resource`. Its
+`between(first, stop)` returns occurrences overlapping a half-open range of up
+to 62 dates. All-day ends are exclusive. Floating times follow the household.
+Series edits use the original master dates in `editor`, never the displayed
+occurrence dates. The adapter preserves unsupported properties when rewriting
+the title or interval of a simple event or weekly master. Invitations, series
+exceptions and unsupported rewrites carry a view-only reason. Keep original
+payloads server-side. Only invented ICS files belong in `tests/fixtures/`.
+
+The fictional mode uses the same mapping for its editable in-memory resources.
+The private household has no provider until connected. The adapter rejects
+sub-daily expansion, multiple times per day and recurrence starts more than
+120 calendar years before the query end. Queries must stay within years 2–9998.
+Supported filters include weekdays, monthly days and annual months.
+Unsupported combinations and unreachable filters fail visibly.
+The work limit is 4,096 rule candidates per resource. Simple weekly rules
+with up to 4,096 occurrences can also skip nonexistent local times, up to a
+hard limit of 6,400 candidates. Report unsupported calendars as
+unavailable and keep the last successful range.
