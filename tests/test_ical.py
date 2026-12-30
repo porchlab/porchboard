@@ -558,3 +558,25 @@ END:VCALENDAR
         b"DTSTART;TZID=America/New_York:20260301T100000", b"DTSTART:20260301T150000Z"
     ).replace(b"DTEND;TZID=America/New_York:20260301T110000", b"DTEND:20260301T160000Z")
     assert read(utc).between(date(2026, 3, 8), date(2026, 3, 9)) == [row]
+
+
+@pytest.mark.parametrize("minute,end", [(30, "02:30"), (45, "02:45")])
+def test_range_override_keeps_explicit_second_fold(minute, end):
+    raw = (
+        fixture("weekly").split(b"DTSTART")[0]
+        + f"""DTSTART;TZID=America/New_York:20261025T013000
+DTEND;TZID=America/New_York:20261025T023000
+RDATE:20261101T063000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:garden@example.invalid
+SUMMARY:Second reading
+RECURRENCE-ID;RANGE=THISANDFUTURE:20261025T053000Z
+DTSTART:20261025T05{minute}00Z
+DTEND:20261025T06{minute}00Z
+END:VEVENT
+END:VCALENDAR
+""".encode()
+    )
+    (row,) = read(raw).between(date(2026, 11, 1), date(2026, 11, 2))
+    assert row["end"] == f"2026-11-01T{end}:00"

@@ -363,7 +363,17 @@ def occurrences(master, overrides, lower, stop):
                 else:
                     local = slot
                     shifted = e.start
-                begin = shifted + (local - original)
+                offset = shifted - original
+                begin = local if not offset else local + offset
+                # Arithmetic resets fold. Preserve a supplied second reading
+                # where the shifted local time also occurs twice.
+                if (
+                    offset
+                    and isinstance(local, datetime)
+                    and local.fold
+                    and datetime_exists(begin)
+                ):
+                    begin = begin.replace(fold=1)
             yield slot, begin, template
     for e in overrides.values():
         yield e["RECURRENCE-ID"].dt, e.start, e
