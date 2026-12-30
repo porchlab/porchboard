@@ -535,3 +535,22 @@ def test_editor_waits_for_displayed_range_while_navigating(page):
         data = saving.value.post_data_json
         assert (data["view_start"], data["view_stop"]) == ("2026-03-29", "2026-05-10")
         expect(page.locator("dialog")).not_to_be_visible()
+
+
+def test_utc_range_identity_across_clock_change():
+    raw = (
+        fixture("weekly").split(b"EXDATE")[0]
+        + b"""END:VEVENT
+BEGIN:VEVENT
+UID:garden@example.invalid
+SUMMARY:Shifted
+RECURRENCE-ID;RANGE=THISANDFUTURE:20260301T140000Z
+DTSTART;TZID=America/New_York:20260301T100000
+DTEND;TZID=America/New_York:20260301T110000
+END:VEVENT
+END:VCALENDAR
+"""
+    )
+    (row,) = read(raw).between(date(2026, 3, 8), date(2026, 3, 9))
+    assert row["start"] == "2026-03-08T10:00:00"
+    assert row["end"] == "2026-03-08T11:00:00"
