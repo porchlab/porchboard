@@ -83,10 +83,10 @@ def query_error(data):
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
         return False
-    return root.tag == D + "error" and query_condition(root)
+    return root.tag == D + "error" and error_condition([root]) == "query"
 
 
-def query_condition(error):
+def error_condition(errors):
     known = {
         D + "number-of-matches-within-limits",
         C + "supported-filter",
@@ -97,15 +97,17 @@ def query_condition(error):
         C + "supported-collation",
         D + "supported-report",
     }
-    tags = {node.tag for node in error.iter()}
-    return bool(tags & known) and not tags.intersection(
+    tags = {node.tag for error in errors for node in error.iter()}
+    if tags.intersection(
         {
             D + "need-privileges",
             D + "not-authenticated",
             D + "no-privilege",
             D + "permission-denied",
         }
-    )
+    ):
+        return "denied"
+    return "query" if tags & known else None
 
 
 def multistatus(data, discovery=None):
@@ -249,18 +251,22 @@ class Client:
                     if p.find(D + "prop/" + D + "resourcetype") is not None
                 ),
             ]
-            codes = set()
-            for part in relevant:
-                errors = part.findall(D + "error")
-                query_failed = any(query_condition(error) for error in errors) and all(
-                    error.find(".//" + D + "need-privileges") is None
-                    for error in errors
-                )
-                for node in part.findall(D + "status"):
-                    parts = (node.text or "").split()
-                    if len(parts) >= 2:
-                        code = parts[1]
-                        codes.add("query" if code == "403" and query_failed else code)
+            # The resource status and its resource-type propstat may
+            # share diagnostics. Treat all explicit denials as authoritative.
+            condition = error_condition(
+                error for part in relevant for error in part.findall(D + "error")
+            )
+            codes = {
+                parts[1]
+                for part in relevant
+                for node in part.findall(D + "status")
+                if len(parts := (node.text or "").split()) >= 2
+            }
+            if condition == "denied":
+                codes.add("403")
+            if condition == "query":
+                codes.discard("403")
+                codes.add("query")
             grants = [
                 {priv.tag for priv in group.findall(D + "privilege/*")}
                 for stat in propstats
