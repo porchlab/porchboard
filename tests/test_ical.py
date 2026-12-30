@@ -353,3 +353,31 @@ END:VCALENDAR
     )
     (row,) = read(explicit).between(date(2026, 3, 8), date(2026, 3, 9))
     assert row["start"] == "2026-03-08T03:30:00" and row["end"] == "2026-03-08T04:30:00"
+
+
+def test_instants_and_bounded_query(monkeypatch):
+    from dateutil.rrule import rrule
+
+    base = fixture("weekly").split(b"RRULE")[0]
+    raw = (
+        base
+        + b"RDATE;TZID=America/New_York:20260308T023000,20260308T033000\nEND:VEVENT\nEND:VCALENDAR\n"
+    )
+    assert len(read(raw).between(date(2026, 3, 8), date(2026, 3, 9))) == 1
+    starts = []
+    original = rrule._iter
+
+    def tracked(self):
+        for item in original(self):
+            starts.append(item)
+            yield item
+
+    monkeypatch.setattr(rrule, "_iter", tracked)
+    raw = (
+        base.replace(b"20260301T", b"19100301T").replace(b"America/New_York", b"UTC")
+        + b"RRULE:FREQ=DAILY\nEND:VEVENT\nEND:VCALENDAR\n"
+    )
+    series = read(raw, "UTC")
+    rows = series.between(date(2026, 3, 1), date(2026, 3, 8))
+    assert len(rows) == 7 and 0 < len(starts) < 40
+    assert series.master.start.year == 1910

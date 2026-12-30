@@ -191,12 +191,54 @@ def period_ends(master, raw_periods):
     return ends
 
 
-def expansion_calendar(calendar, overrides, stop):
+def advance_rule(event, lower, overrides):
+    """Skip whole intervals on the expansion copy. The original remains the editor template."""
+    rule = event.get("RRULE")
+    if not rule or rule.get("FREQ", [""])[0] not in ("DAILY", "WEEKLY"):
+        return
+    count = rule.get("COUNT", [None])[0]
+    if count and (
+        set(rule) - {"FREQ", "INTERVAL", "COUNT"}
+        or isinstance(event.start, datetime)
+        and event.start.tzinfo
+        and event.start.tzinfo.utcoffset(None) is None
+    ):
+        # Finite compound rules need their original anchor to count exclusions.
+        return
+    stride = rule.get("INTERVAL", [1])[0] * (7 if rule["FREQ"][0] == "WEEKLY" else 1)
+    # Keep a full interval before the search and allow for cross-zone boundaries,
+    # overlapping spans and detached instances shifted into the requested range.
+    anchor = wall(event.start, lower.tzinfo)
+    earliest = lower.replace(tzinfo=None) - (wall(event.end, lower.tzinfo) - anchor)
+    for slot, override in overrides.items():
+        if "DTSTART" in override:
+            earliest = min(
+                earliest,
+                lower.replace(tzinfo=None)
+                - (wall(override.end, lower.tzinfo) - wall(slot, lower.tzinfo)),
+            )
+    steps = ((earliest - anchor).days - 3) // stride - 1
+    if count:
+        steps = min(steps, count - 1)
+    if steps <= 0:
+        return
+    if count:
+        rule["COUNT"] = [count - steps]
+    for key in ("DTSTART", "DTEND"):
+        if key in event:
+            old = event.pop(key)
+            event.add(
+                key, old.dt + timedelta(days=stride * steps), parameters=old.params
+            )
+
+
+def expansion_calendar(calendar, overrides, lower, stop):
     """Normalize library edge cases on a copy, leaving provider bytes intact."""
     prepared = deepcopy(calendar)
     for event in prepared.walk("VEVENT"):
         if "RECURRENCE-ID" in event:
             continue
+        advance_rule(event, lower, overrides)
         if overrides and "EXDATE" in event:
             exclusions = event.pop("EXDATE")
             for group in exclusions if isinstance(exclusions, list) else [exclusions]:
@@ -306,7 +348,7 @@ class Resource:
             return []
         start, end = (datetime.combine(d, time.min, self.zone) for d in (first, stop))
         bounded(self.calendar, stop)
-        results = []
+        results = {}
         overrides = {
             e["RECURRENCE-ID"].dt: e
             for e in self.calendar.walk("VEVENT")
@@ -336,7 +378,7 @@ class Resource:
                 lower = min(lower, wall(begin, self.zone).replace(tzinfo=self.zone))
         if start.year - lower.year > 120:
             raise ValueError("Period outside supported limits")
-        prepared = expansion_calendar(self.calendar, overrides, end)
+        prepared = expansion_calendar(self.calendar, overrides, lower, end)
         for e in recurring_ical_events.of(prepared).between(lower, end):
             if str(e.get("STATUS", "")).upper() == "CANCELLED":
                 continue
@@ -398,20 +440,26 @@ class Resource:
                 continue
             fields = self.fields(e)
             fields["end"] = stamp(finish, self.zone)
-            results.append(
-                dict(
-                    **self.identity,
-                    **fields,
-                    uid=self.uid,
-                    series=self.series,
-                    recurrence_id=original.dt.isoformat()
-                    if self.series and original
-                    else None,
-                    reason=self.reason,
-                    editor=None if self.reason else self.fields(self.master),
-                )
+            slot = original.dt if original else e.start
+            identity = (
+                slot.astimezone(UTC)
+                if isinstance(slot, datetime) and slot.tzinfo
+                else slot
             )
-        return sorted(results, key=lambda r: r["start"])
+            if identity in results and slot not in overrides:
+                continue
+            results[identity] = dict(
+                **self.identity,
+                **fields,
+                uid=self.uid,
+                series=self.series,
+                recurrence_id=original.dt.isoformat()
+                if self.series and original
+                else None,
+                reason=self.reason,
+                editor=None if self.reason else self.fields(self.master),
+            )
+        return sorted(results.values(), key=lambda r: r["start"])
 
     def rewrite(self, title, start=None, end=None):
         """Patch supported fields on a fresh parse, never on expanded instances."""
