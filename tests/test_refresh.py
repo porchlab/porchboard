@@ -24,10 +24,7 @@ def tick(page, seconds):
     with page.expect_response("**/api/events?*"):
         page.clock.fast_forward(seconds * 1000 + 10)
     # Wait for the browser to consume the response and schedule its next read.
-    page.wait_for_function(
-        "!document.querySelector('#days').inert && !document.querySelector('#status').textContent",
-        polling=20,
-    )
+    expect(page.locator("#days")).to_have_attribute("aria-busy", "false")
 
 
 def test_two_sessions(tmp_path, monkeypatch, page, browser):
@@ -270,3 +267,32 @@ def test_refresh_keeps_keyboard_position(tmp_path, monkeypatch, page):
             server.files["green"]["two.ics"] = entry("two", "Moved name", v=2)
             tick(page, 20)
             expect(page.locator(":focus")).to_have_attribute("data-calendar-focus", key)
+
+
+def test_signout_while_retrying(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.route("**/api/settings", lambda r: r.abort(), times=1)
+        page.clock.fast_forward(20001)
+        expect(page.locator("#status")).to_contain_text("unavailable")
+        pending = []
+        page.route("**/api/settings", lambda route: pending.append(route), times=1)
+        with page.expect_request("**/api/settings"):
+            page.clock.fast_forward(5001)
+        page.get_by_role("button", name="Sign out", exact=True).click()
+        expect(page.locator("#signin")).to_be_visible()
+        pending.pop().continue_()
+        page.clock.fast_forward(90000)
+        expect(page.locator("main")).not_to_be_visible()
+
+
+def test_keep_navigation_target_on_outage(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.route("**/api/settings", lambda r: r.abort(), times=1)
+        page.locator("#next").click()
+        expect(page.locator("#status")).to_contain_text("unavailable")
+        tick(page, 5)
+        expect(page.locator("h1")).to_contain_text("April")

@@ -251,7 +251,9 @@ function invalidateSchedule(preserve = true) {
 async function load(date, retryConflict = true, automatic = false) {
   clearTimeout(timer);
   loading = true;
-  background = automatic && !locked;
+  $('#days').setAttribute('aria-busy','true');
+  const recovering = !!wake || locked;
+  background = automatic && !recovering;
   $('#days').inert = !background;
   if (locked) {
     // Neither old authorization probes nor the old deadline apply to a replacement cookie.
@@ -267,7 +269,8 @@ async function load(date, retryConflict = true, automatic = false) {
   const token = ++generation;
   const requestedView = view.value;
   let fictional = false, verifiedSession;
-  if (!background) status.textContent = 'Opening calendar…';
+  if (recovering) status.replaceChildren('Checking access… ', button('Sign out', $('#signout').onclick));
+  else if (!background) status.textContent = 'Opening calendar…';
   try {
     const settings = await api('settings');
     if (token !== generation) return;
@@ -406,6 +409,7 @@ async function load(date, retryConflict = true, automatic = false) {
         timer = setTimeout(refreshActive, 0);
       }
       $('#days').inert = false;
+      $('#days').setAttribute('aria-busy','false');
       verifyAfterLoad = false;
     }
   }
@@ -414,7 +418,7 @@ async function load(date, retryConflict = true, automatic = false) {
 function lockCalendar(unavailable = false) {
   const remaining = expiresAt - Date.now();
   if (remaining <= 0) return clearCalendar({status:401});
-  if (displayed?.session) wake = {session:displayed.session, focus:displayed.focus};
+  if (displayed?.session) wake = {session:displayed.session, focus:focus || displayed.focus};
   clearCalendar({}, true);
   locked = true;
   if (wake) planRefresh(true);
@@ -443,6 +447,7 @@ function clearCalendar(error, temporary = false) {
     if (!temporary) { wake = undefined; failures = 0; }
     notice();
     loading = background = verifyAfterLoad = refreshQueued = false;
+    $('#days').removeAttribute('aria-busy');
     sessionVersion++;
     locked = false;
     if (error.status === 401) {
