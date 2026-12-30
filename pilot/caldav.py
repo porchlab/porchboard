@@ -301,10 +301,18 @@ class Client:
         self.partial = False
         self.deadline = time.monotonic() + 11
 
+    def remember_lookup(self, url):
+        path = urlsplit(url).path.rstrip("/") + "/"
+        if path in self.denied_paths:
+            raise Reconnect
+        self.lookup_paths.add(path)
+
     def request(self, method, url, body=b"", headers=None):
         url = target(ROOT, url)
         auth = base64.b64encode(":".join(self._credentials).encode()).decode()
         headers = {**(headers or {}), "Authorization": "Basic " + auth}
+        if method == "PROPFIND":
+            self.remember_lookup(url)
         try:
             for _ in range(4):
                 remaining = self.deadline - time.monotonic()
@@ -317,6 +325,7 @@ class Client:
                     raise Reconnect
                 if code in (301, 302, 307, 308) and method == "PROPFIND":
                     url = target(url, fields.get("location"))
+                    self.remember_lookup(url)
                     continue
                 return url, code, fields, data
         except (OSError, HTTPException, ValueError, UnicodeError, OverflowError):
@@ -354,11 +363,6 @@ class Client:
             body,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
-        self.lookup_paths.update(
-            urlsplit(p).path.rstrip("/") + "/" for p in (url, actual)
-        )
-        if self.lookup_paths & self.denied_paths:
-            raise Reconnect
         if code == 403:
             try:
                 error = ElementTree.fromstring(data, forbid_dtd=True)
@@ -402,11 +406,7 @@ class Client:
             raise Unavailable
         href = prop.findtext(D + "href")
         url = target(actual, href)
-        self.lookup_paths.update(
-            urlsplit(p).path.rstrip("/") + "/" for p in (actual, url)
-        )
-        if self.lookup_paths & self.denied_paths:
-            raise Reconnect
+        self.remember_lookup(url)
         if tag == D + "current-user-principal":
             self.legacy_account = digest(
                 urlsplit(urljoin(actual, href)).path.rstrip("/")
@@ -417,7 +417,6 @@ class Client:
         principal = self.link(
             ROOT, "d:current-user-principal", D + "current-user-principal"
         )
-        home = self.link(principal, "c:calendar-home-set", C + "calendar-home-set")
         # iCloud principals use a stable account path. The email used to
         # authenticate and the numbered serving host can both change.
         path = urlsplit(principal).path.rstrip("/")
@@ -425,8 +424,7 @@ class Client:
             raise Unavailable
         account = self.identity = digest(path)
         self.apply_paths(account)
-        if urlsplit(home).path.rstrip("/") + "/" in self.denied_paths:
-            raise Reconnect
+        home = self.link(principal, "c:calendar-home-set", C + "calendar-home-set")
         actual, rows = self.propfind(
             home,
             "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/><c:supported-calendar-component-set/>",

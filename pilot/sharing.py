@@ -69,7 +69,7 @@ def lookup_records(client, row, current):
     if isinstance(paths, list):
         paths = dict.fromkeys(paths, latest)
     attempt = row["attempt"]
-    if client.identity and attempt >= latest:
+    if client.lookup_paths and attempt >= latest:
         if not client.partial:
             latest = attempt
             paths = {key: seen for key, seen in paths.items() if seen >= latest}
@@ -117,11 +117,15 @@ def reconcile_ids(client, identity, found, row):
         current = provider()
         if denied_lookup(client, row):
             raise caldav.Reconnect
-        if client.identity and current["lookup_attempt"] <= row["attempt"]:
+        if client.lookup_paths and current["lookup_attempt"] <= row["attempt"]:
             paths, latest = lookup_records(client, row, current)
             g.db.execute(
                 "UPDATE provider SET canonical=?,lookups=?,lookup_attempt=?",
-                (identity, json.dumps(paths, sort_keys=True), latest),
+                (
+                    client.identity or current["canonical"],
+                    json.dumps(paths, sort_keys=True),
+                    latest,
+                ),
             )
         selected = {
             r["id"]: r["canonical"]
@@ -155,7 +159,7 @@ def discover(row):
     except caldav.Reconnect:
         raise
     except caldav.Unavailable:
-        if not client.denied_paths and not client.identity:
+        if not client.denied_paths and not client.lookup_paths:
             raise
         # Even an interrupted lookup can carry a named revocation.
         client.partial = True

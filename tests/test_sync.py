@@ -1546,3 +1546,36 @@ def test_denied_collection_is_current_or_retired_lookup(tmp_path, monkeypatch, c
     else:
         assert not result["reconnect"] and len(result["events"]) == 2
         assert all(e["calendar"] == "School" for e in result["events"])
+
+
+@pytest.mark.parametrize("stage", ["root", "principal", "home"])
+@pytest.mark.parametrize("timeout", [True, False])
+def test_failed_redirect_and_later_revocation(tmp_path, monkeypatch, stage, timeout):
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    manager = login(app, owner)
+
+    def wrapped(url, method, *args):
+        if denied and url.endswith("/root/"):
+            return (
+                403,
+                {},
+                b'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/resolved/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>',
+            )
+        if url.endswith("/" + stage + "/"):
+            return 301, {"location": "/resolved/"}, b""
+        if url.endswith("/resolved/"):
+            if timeout:
+                raise TimeoutError()
+            return 503, {}, b""
+        return server.exchange(url, method, *args)
+
+    denied = False
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    assert manager.get(ENDPOINT + "?discover=1").status_code == 503
+    denied = True
+    result = client.get(SCHEDULE).json
+    assert result["reconnect"] and not result["events"]
