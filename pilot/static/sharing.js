@@ -66,13 +66,15 @@ export function sharing(api, button, changed) {
     }
     for (const share of selected.values()) {
       const row = document.createElement('p');
-      row.append(share.label+' · Shared ',remove(share));
+      row.append(share.label+' · '+share.id.slice(0,10)+' · Shared ',remove(share));
       list.append(row);
     }
   }
 
   function remove(share) {
-    return button('Stop sharing', () => run('/'+share.id, 'DELETE', {}));
+    const control = button('Stop sharing', () => run('/'+share.id, 'DELETE', {}));
+    control.setAttribute('aria-label','Stop sharing '+share.label+' · '+share.id.slice(0,10));
+    return control;
   }
 
   async function run(path='', method='GET', data) {

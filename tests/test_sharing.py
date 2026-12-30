@@ -301,3 +301,26 @@ def test_denied_manager_call_clears_draft(tmp_path, monkeypatch, page, action):
         expect(page.locator("#choices")).to_be_empty()
         expect(page.locator("#appPassword")).to_have_value("")
         expect(page.locator("#role")).to_have_text("member")
+
+
+def test_duplicate_saved_names_during_outage(tmp_path, monkeypatch, page):
+    server, app, owner, _ = setup(tmp_path, monkeypatch)
+    client = login(app, owner)
+    state = client.post(ENDPOINT, json=LOGIN).json
+    first = share(client, state, "Green", "Home").json
+    second = share(client, first, "Blue", "Home").json
+    server.password = "revoked"
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("summary").click()
+        rows = page.locator("#choices p")
+        expect(rows).to_have_count(2)
+        assert len(set(rows.all_text_contents())) == 2
+        for item in second["shared"]:
+            expect(
+                page.get_by_role(
+                    "button", name="Stop sharing Home · " + item["id"][:10]
+                )
+            ).to_be_visible()
