@@ -122,5 +122,7 @@ payloads server-side. Only invented ICS files belong in `tests/fixtures/`.
 The fictional mode uses the same mapping for its editable in-memory resources.
 The private household has no provider until connected. The adapter rejects
 sub-daily expansion, multiple times per day and recurrence starts more than
-120 calendar years before the query end. Report unsupported calendars as
+120 calendar years before the query end. Queries must stay within years 2–9998.
+When exact counting requires more than 4,096 rule candidates per resource,
+the adapter rejects the query instead of returning incomplete results. Report unsupported calendars as
 unavailable and keep the last successful range.

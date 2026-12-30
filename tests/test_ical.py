@@ -405,3 +405,25 @@ def test_independent_local_and_utc_slots():
         date(2026, 3, 1), date(2026, 3, 3)
     )
     assert [r["start"] for r in rows] == ["2026-03-01T14:00:00", "2026-03-02T11:00:00"]
+
+
+def test_expansion_budget_and_calendar_edges():
+    base = fixture("weekly").split(b"RRULE")[0].replace(b"20260301T", b"19100301T")
+    for rule in [b"DAILY;COUNT=42000", b"YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU"]:
+        with pytest.raises(ValueError, match="budget"):
+            read(
+                base + b"RRULE:FREQ=" + rule + b"\nEND:VEVENT\nEND:VCALENDAR\n"
+            ).between(date(2026, 3, 1), date(2026, 3, 8))
+    for first, stop in [(date.min, date(1, 1, 2)), (date(9999, 12, 29), date.max)]:
+        with pytest.raises(ValueError, match="date range"):
+            read(fixture("alarm")).between(first, stop)
+
+
+def test_coincident_utc_date_preserves_nominal_duration():
+    base = fixture("weekly").split(b"DTEND")[0].replace(b"20260301T", b"20260228T")
+    raw = (
+        base
+        + b"DURATION:P1D\nRRULE:FREQ=WEEKLY\nRDATE:20260307T140000Z\nEND:VEVENT\nEND:VCALENDAR\n"
+    )
+    (row,) = read(raw).between(date(2026, 3, 7), date(2026, 3, 8))
+    assert row["end"] == "2026-03-08T09:00:00"

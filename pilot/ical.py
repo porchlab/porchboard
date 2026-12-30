@@ -237,7 +237,10 @@ def rule_slots(event, lower, stop):
                 if count <= 0:
                     return
             anchor += timedelta(days=steps * stride)
-    for slot in rrulestr(rule.to_ical().decode(), dtstart=anchor):
+    candidates = rrulestr(rule.to_ical().decode(), dtstart=anchor)
+    for index, slot in enumerate(candidates):
+        if index >= 4096:
+            raise ValueError("Recurrence exceeds expansion budget")
         if slot >= stop:
             break
         if zone and slot != origin and not datetime_exists(slot):
@@ -273,7 +276,7 @@ def occurrences(master, overrides, lower, stop):
             for d in rule_slots(master, lower - before - margin, stop + after + margin)
         }
         for d in instances(master, "RDATE"):
-            slots[identity(d)] = d
+            slots.setdefault(identity(d), d)
         slots[identity(master.start)] = master.start
         for key, slot in slots.items():
             if key in excluded or key in overrides:
@@ -368,8 +371,14 @@ class Resource:
         )
 
     def between(self, first: date, stop: date):
-        if not 0 < (stop - first).days <= 62:
+        if not 0 < (stop - first).days <= 62 or first.year == 1 or stop.year == 9999:
             raise ValueError("Invalid date range")
+        try:
+            return self._between(first, stop)
+        except OverflowError as error:
+            raise ValueError("Unsupported date arithmetic") from error
+
+    def _between(self, first, stop):
         if self.cancelled:
             return []
         start, end = (datetime.combine(d, time.min, self.zone) for d in (first, stop))
