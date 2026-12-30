@@ -179,7 +179,7 @@ def period_ends(master, raw_periods):
     for (begin, span), text in zip(pairs, raw_periods, strict=True):
         if isinstance(span, timedelta):
             days = nominal_days(text)
-            end = begin + days
+            end = begin + days if days else begin
             if begin.tzinfo:
                 end = (end.astimezone(UTC) + (span - days)).astimezone(begin.tzinfo)
             else:
@@ -510,9 +510,8 @@ class Resource:
             ):
                 nominal = self.nominal[id(template)]
                 elapsed = template.decoded("DURATION") - nominal
-                finish = ((begin + nominal).astimezone(UTC) + elapsed).astimezone(
-                    self.zone
-                )
+                nominal_end = begin + nominal if nominal else begin
+                finish = (nominal_end.astimezone(UTC) + elapsed).astimezone(self.zone)
             elif (
                 "DTEND" in template
                 and isinstance(template.start, datetime)

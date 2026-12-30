@@ -580,3 +580,5 @@ END:VCALENDAR
     )
     (row,) = read(raw).between(date(2026, 11, 1), date(2026, 11, 2))
     assert row["end"] == f"2026-11-01T{end}:00"
+    duration = raw.replace(f"DTEND:20261025T06{minute}00Z".encode(), b"DURATION:PT1H")
+    assert read(duration).between(date(2026, 11, 1), date(2026, 11, 2)) == [row]
