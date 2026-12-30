@@ -161,6 +161,14 @@ def overlaps(item, day):
     )
 
 
+def observe_uid(uid):
+    # A generated UID proves delivery even if another device has already
+    # edited or moved it. The receipt cannot authorize any calendar access.
+    g.db.execute(
+        "UPDATE submissions SET confirmed=1 WHERE uid=? AND confirmed=0", (uid,)
+    )
+
+
 def replace(source, days, objects, now):
     db = g.db
     # Forget superseded versions everywhere, including previously cached
@@ -175,6 +183,7 @@ def replace(source, days, objects, now):
     }
     obsolete = old - objects.keys()
     for key, (path, etag, _, uid, _) in objects.items():
+        observe_uid(uid)
         obsolete.update(
             r[0]
             for r in db.execute(

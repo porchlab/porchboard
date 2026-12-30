@@ -662,3 +662,38 @@ def test_mismatched_session_cannot_submit(tmp_path, monkeypatch):
     ]:
         assert action(EVENTS, json=data).json["session_changed"]
     assert not server.calls
+
+
+@pytest.mark.parametrize("observe", ["conflict", "report", "verification"])
+def test_changed_create_cannot_be_replayed_after_delete(board, monkeypatch, observe):
+    from pilot.ical import Resource
+
+    server, client, state = board
+    data = draft(state)
+
+    def lost(url, method, *args):
+        if server.mutations and method == "GET" and observe != "verification":
+            raise TimeoutError
+        result = server.exchange(url, method, *args)
+        if method == "PUT":
+            name = server.mutations[0][2]
+            raw = server.files["green"][name][1]
+            uid = Resource(raw, "", "", "", "UTC").uid
+            server.files["green"][name] = entry(uid, "Updated elsewhere", v=9)
+            raise TimeoutError
+        return result
+
+    monkeypatch.setattr(caldav, "exchange", lost)
+    result = client.post(EVENTS, json=data)
+    assert result.status_code == (409 if observe == "verification" else 503)
+    monkeypatch.setattr(caldav, "exchange", server.exchange)
+    if observe == "conflict":
+        assert (
+            client.post(EVENTS, json=data).json["current"]["title"]
+            == "Updated elsewhere"
+        )
+    if observe == "report":
+        assert len(client.get(SCHEDULE).json["events"]) == 5
+    del server.files["green"][server.mutations[0][2]]
+    assert client.post(EVENTS, json=data).status_code == 409
+    assert len(server.mutations) == 1

@@ -186,10 +186,6 @@ def remember(draft, url, resource):
                         "INSERT INTO occurrences VALUES(?,?,?,?)",
                         (source, key, day, json.dumps(event)),
                     )
-    if request.method == "POST":
-        g.db.execute(
-            "UPDATE submissions SET confirmed=1 WHERE id=?", (draft["submission"],)
-        )
 
 
 def send(client, calendar, draft, zone, location, previous, candidate):
@@ -227,9 +223,7 @@ def send(client, calendar, draft, zone, location, previous, candidate):
     if creating and code in (200, 201, 204):
         # A later read may fail, or another device may move/delete the
         # new object. Never replay an acknowledged create in that case.
-        g.db.execute(
-            "UPDATE submissions SET confirmed=1 WHERE id=?", (draft["submission"],)
-        )
+        sync.observe_uid(uid)
     if deleting and code in (200, 204):
         forget(calendar.id, key)
         return {"ok": True}
@@ -246,6 +240,8 @@ def send(client, calendar, draft, zone, location, previous, candidate):
             "DELETE FROM occurrences WHERE source=? AND resource=?", (calendar.id, key)
         )
     actual = read(client, calendar, url, key, zone)
+    if actual:
+        sync.observe_uid(actual.uid)
     if code in (409, 412) and not (creating and same(actual, candidate)):
         return conflict(actual)
     if deleting:
@@ -328,6 +324,12 @@ def mutate():
         client.denied.add(source)
         sharing.observe(row, client, found)
         abort(403)
+    if creating and previous and previous.uid == uid:
+        # Record the observation independently of form validation and
+        # conflict handling. A later deletion must never cause a replay.
+        with g.db:
+            sync.observe_uid(uid)
+        location = url, key, uid, True
     sharing.recheck(row["revision"], write=True, expected_zone=zone.key)
     with g.db:
         # Serialize the final permission check and dispatch against local
