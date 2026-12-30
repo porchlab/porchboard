@@ -500,3 +500,34 @@ def test_weekly_count_budget_ignores_gap_slots():
     assert series.between(date(1940, 1, 1), date(1940, 1, 14))[0]["editor"]
     assert b"SUMMARY:New" in series.rewrite("New")
     assert not series.between(date(2026, 1, 1), date(2026, 1, 14))
+
+
+def test_editor_keeps_visible_range_while_navigating(page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    from pilot import create_app
+
+    app = create_app(fictional=True)
+    raw = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    app.extensions["fixture_resources"]["series"] = raw.replace(
+        b"America/New_York", b"UTC"
+    )
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-01T12:00:00Z")
+        page.goto(url)
+        workshop = page.locator(".event").filter(has_text="Garden workshop").first
+        expect(workshop).to_be_visible()
+        pending = []
+        page.route("**/api/events?*", lambda route: pending.append(route))
+        with page.expect_request("**/api/events?*"):
+            page.locator("#next").click()
+        workshop.click()
+        pending.pop().continue_()
+        expect(page.locator("h1")).to_contain_text("April")
+        page.unroute("**/api/events?*")
+        with page.expect_request(lambda r: r.method == "PUT") as saving:
+            page.get_by_role("button", name="Save", exact=True).click()
+        data = saving.value.post_data_json
+        assert (data["view_start"], data["view_stop"]) == ("2026-03-01", "2026-04-12")
+        expect(page.locator("dialog")).not_to_be_visible()

@@ -172,7 +172,7 @@ async function load(date) {
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
-    displayed = {focus, view:view.value, fictional:settings.fictional};
+    displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count)};
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
@@ -272,8 +272,7 @@ $('#today').onclick = () => load();
 view.onchange = () => load(focus);
 let editing;
 function openEditor(item) {
-  const [first,count] = range();
-  editing = item && {...item, view_start:first, view_stop:add(first,count)};
+  editing = item && {...item, view_start:displayed.start, view_stop:displayed.stop};
   form.reset();
   const fields = item?.editor || item;
   const readOnly = !!item && (!item.editor || !!item.reason);
