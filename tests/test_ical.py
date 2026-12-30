@@ -427,3 +427,18 @@ def test_coincident_utc_date_preserves_nominal_duration():
     )
     (row,) = read(raw).between(date(2026, 3, 7), date(2026, 3, 8))
     assert row["end"] == "2026-03-08T09:00:00"
+
+
+def test_unreachable_rule_and_unsafe_edit():
+    base = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    with pytest.raises(ValueError, match="Unreachable"):
+        read(base.replace(b"WEEKLY;COUNT=6", b"DAILY;INTERVAL=7;BYDAY=TU")).between(
+            date(2026, 3, 1), date(2026, 3, 8)
+        )
+    short = read(base.replace(b"COUNT=6", b"UNTIL=20260308T130000Z"))
+    assert len(short.between(date(2026, 3, 1), date(2026, 4, 1))) == 2
+    old = datetime.now().year - 106
+    with pytest.raises(ValueError, match="budget"):
+        read(base.replace(b"COUNT=6", b"COUNT=5000")).rewrite(
+            "Old", datetime(old, 3, 1, 9), datetime(old, 3, 1, 10)
+        )

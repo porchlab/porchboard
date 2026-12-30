@@ -204,6 +204,62 @@ def instances(event, key):
             yield item.dt[0] if isinstance(item.dt, tuple) else item.dt
 
 
+def check_filters(rule, origin):
+    """dateutil checks UNTIL only when yielding. Admit productive patterns."""
+    freq = rule["FREQ"][0]
+    extra = set(rule) - {
+        "FREQ",
+        "INTERVAL",
+        "WKST",
+        "UNTIL",
+        "BYDAY",
+        "BYMONTH",
+        "BYMONTHDAY",
+    }
+    months = rule.get("BYMONTH", [])
+    days = rule.get("BYMONTHDAY", [])
+    weekdays = rule.get("BYDAY", [])
+    if (
+        extra
+        or (months and freq != "YEARLY")
+        or (days and (weekdays or freq not in ("MONTHLY", "YEARLY")))
+        or any(not 1 <= m <= 12 for m in months)
+    ):
+        raise ValueError("Unsupported recurrence filters")
+    if weekdays:
+        # Limit ordinal positions to those present in every month.
+        pattern = r"(?:[+-]?[1-4])?" if freq in ("MONTHLY", "YEARLY") else ""
+        if any(
+            not re.fullmatch(pattern + r"(MO|TU|WE|TH|FR|SA|SU)", d) for d in weekdays
+        ):
+            raise ValueError("Unsupported weekday filter")
+        if (
+            freq == "DAILY"
+            and rule.get("INTERVAL", [1])[0] % 7 == 0
+            and ("MO", "TU", "WE", "TH", "FR", "SA", "SU")[origin.weekday()]
+            not in weekdays
+        ):
+            raise ValueError("Unreachable weekday")
+    elif months or days:
+        from calendar import monthrange
+
+        # Gregorian month lengths repeat after 400 years. Prove at least
+        # one valid month/day exists along this interval's progression.
+        step = rule.get("INTERVAL", [1])[0] * (12 if freq == "YEARLY" else 1)
+
+        def reachable():
+            for i in range(4800 if freq == "MONTHLY" else 400):
+                year, month = divmod(origin.year * 12 + origin.month - 1 + step * i, 12)
+                for m in months or [month + 1]:
+                    length = monthrange(2000 + year % 400, m)[1]
+                    if any(1 <= abs(d) <= length for d in days or [origin.day]):
+                        return True
+            return False
+
+        if not reachable():
+            raise ValueError("Unreachable month day")
+
+
 def rule_slots(event, lower, stop):
     """Seek by whole intervals where the remaining count is known."""
     if "RRULE" not in event:
@@ -237,6 +293,12 @@ def rule_slots(event, lower, stop):
                 if count <= 0:
                     return
             anchor += timedelta(days=steps * stride)
+    check_filters(rule, origin)
+    until = rule.get("UNTIL", [None])[0]
+    if until is not None and not isinstance(until, datetime):
+        until = datetime.combine(until, time.min)
+    if until is None or until > stop:
+        rule["UNTIL"] = [stop.astimezone(UTC) if zone else stop]
     candidates = rrulestr(rule.to_ical().decode(), dtstart=anchor)
     for index, slot in enumerate(candidates):
         if index >= 4096:
@@ -483,7 +545,23 @@ class Resource:
         if self.series:
             # Leave room for the next year in visible spillover ranges.
             now = datetime.now(self.zone).date()
-            bounded(Calendar.from_ical(updated), date(now.year + 1, 1, 1))
+            edited = Calendar.from_ical(updated)
+            bounded(edited, date(now.year + 1, 1, 1))
+            # Check the worst case up to next year's spillover, even if COUNT
+            # is still too large to expire during the current view.
+            master = edited.walk("VEVENT")[0]
+            rule = master["RRULE"]
+            if master.start.year in (1, 9999):
+                raise ValueError("Unsupported date range")
+            if (
+                rule.get("COUNT", [0])[0] > 4096
+                and isinstance(master.start, datetime)
+                and master.start.tzinfo
+                and master.start.tzinfo.utcoffset(None) is None
+            ):
+                weeks = (date(now.year + 1, 1, 1) - master.start.date()).days // 7
+                if weeks // rule.get("INTERVAL", [1])[0] >= 4095:
+                    raise ValueError("Recurrence exceeds expansion budget")
         return updated
 
 
