@@ -131,11 +131,15 @@ def test_browser_sharing(tmp_path, monkeypatch, page):
             .filter(has_text="Blue")
             .get_by_label("Allow household edits")
         ).to_be_disabled()
-        server.names["private"] = "Green"
+        server.names["private"] = "Gréen   Team"
+        server.names["green"] = "Gre\u0301en Team"
         page.locator("#discover").click()
-        duplicates = page.locator("#choices form strong").filter(has_text="Green")
+        duplicates = page.locator("#choices form strong").filter(has_text="Team")
         expect(duplicates).to_have_count(2)
         assert len(set(duplicates.all_text_contents())) == 2
+        expect(
+            page.locator("#choices form").filter(has_text="Same name.")
+        ).to_have_count(2)
         page.locator("#signout").click()
         expect(page.locator("#choices")).to_be_empty()
         assert "Private" not in page.locator("#choices").text_content()
@@ -274,3 +278,24 @@ def test_foreground_pending_verification(tmp_path, monkeypatch, page):
         pending.pop().continue_()
         expect(page.locator("#manage")).to_be_visible()
         expect(page.locator("#choices")).to_be_empty()
+
+
+def test_denied_manager_call_clears_draft(tmp_path, monkeypatch, page):
+    _, app, owner, guest = setup(tmp_path, monkeypatch)
+    login(app, owner).post(ENDPOINT, json=LOGIN)
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("summary").click()
+        page.locator("#discover").click()
+        expect(page.locator("#choices")).to_contain_text("Private")
+        page.locator("#appPassword").fill(PASSWORD)
+        page.context.request.post(
+            url + "/api/session", data={"code": guest}, headers={"X-PorchBoard": "1"}
+        )
+        page.locator("#checkSharing").click()
+        expect(page.locator("#manage")).to_be_hidden()
+        expect(page.locator("#choices")).to_be_empty()
+        expect(page.locator("#appPassword")).to_have_value("")
+        expect(page.locator("#role")).to_have_text("member")

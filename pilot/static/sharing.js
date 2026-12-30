@@ -1,5 +1,6 @@
 // Credentials are sent once to the same-origin server. No browser storage.
-export function sharing(api, button, changed) {
+export function sharing(api, button, changed, denied) {
+  const comparable = title => title.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
   const get = id => document.getElementById(id);
   const panel = get('icloud');
   const notice = get('providerStatus');
@@ -31,9 +32,9 @@ export function sharing(api, button, changed) {
       selected.delete(calendar.id);
       const row = document.createElement('form');
       const heading = document.createElement('strong');
-      const duplicate = value.calendars.some(c => c.id !== calendar.id && c.title.trim().toLowerCase() === calendar.title.trim().toLowerCase());
+      const duplicate = value.calendars.some(c => c.id !== calendar.id && comparable(c.title) === comparable(calendar.title));
       const suffix = duplicate ? ' · '+calendar.id.slice(0,10) : '';
-      heading.textContent = calendar.title+suffix+' · '+(!calendar.readable ? 'Unavailable' : calendar.writable ? 'Can edit' : 'Read-only');
+      heading.textContent = calendar.title+' · '+calendar.id.slice(0,10)+' · '+(!calendar.readable ? 'Unavailable' : calendar.writable ? 'Can edit' : 'Read-only');
       row.append(heading);
       if (duplicate) row.append(' Same name. Rename one in Apple Calendar and list again if unsure.');
       if (calendar.readable) {
@@ -91,12 +92,13 @@ export function sharing(api, button, changed) {
         if (sequence === token+1) notice.textContent = 'Sharing changed or account differs. Check sharing before retrying. Disconnect to switch accounts.';
         return;
       }
-      if (error.status === 403 || error.status === 424) {
+      if (error.status === 403) return denied();
+      if (error.status === 424) {
+        login.reset();
         list.replaceChildren();
         if (snapshot) render({...snapshot,calendars:[]});
       }
       notice.textContent = error.status === 424 ? 'Reconnect with a fresh app-specific password.'
-        : error.status === 403 ? 'Calendar permissions changed. Check the list again.'
         : error.status === 400 ? 'Check the account, app-specific password format or display name.'
         : 'Could not confirm changes. Check sharing and retry.';
     } finally {

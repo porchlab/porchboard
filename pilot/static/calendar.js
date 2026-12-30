@@ -102,7 +102,10 @@ function render() {
   }
 }
 
-const clearSharing = sharing(api, button, () => load(focus));
+const clearSharing = sharing(api, button, () => load(focus), () => {
+  foreground();
+  status.textContent = 'Access denied. Check your role and calendar permissions.';
+});
 function hideManager() {
   $('#manage').hidden = true;
   $('#manage').open = false;
