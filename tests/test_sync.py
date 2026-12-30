@@ -1118,3 +1118,38 @@ def test_lost_schedule_response_after_revocation(tmp_path, monkeypatch, page, en
         expect(page.locator(".event")).to_have_count(2)
         assert not pending
         expect(page.locator("#upcoming")).not_to_contain_text("Move")
+
+
+def test_independent_report_denial_and_empty_cache(tmp_path, monkeypatch):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    member = login(app, guest)
+    assert len(member.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if method == "REPORT" and url.endswith("/green/"):
+            prop = "<d:propstat><d:prop><c:calendar-data/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status>"
+            return multi(
+                "<d:response><d:href>/home/green/one.ics</d:href>"
+                + prop
+                + "</d:propstat>"
+                + prop
+                + "<d:error><c:supported-filter/></d:error></d:propstat></d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    result = member.get(SCHEDULE).json
+    assert len(result["events"]) == 2 and all(
+        e["calendar"] == "School" for e in result["events"]
+    )
+    for zone in ("Asia/Tokyo", "UTC"):
+        manager.put("/api/settings", json={"timezone": zone})
+    before = member.get("/api/settings").json["visibility"]
+    server.access["blue"] = "denied"
+    manager.get(ENDPOINT + "?discover=1")
+    assert member.get("/api/settings").json["visibility"] > before

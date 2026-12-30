@@ -152,6 +152,34 @@ def missing_read_paths(root, base):
                     yield ""  # Named but invalid, distinct from an unnamed denial.
 
 
+def access_denied(row, parts, base):
+    # A property inherits diagnostics on the enclosing response, never
+    # explanations attached to a different property.
+    for part in parts:
+        errors = part.findall(D + "error")
+        if part is not row:
+            errors += row.findall(D + "error")
+        condition = error_condition(errors, scoped=True)
+        codes = {
+            fields[1]
+            for node in part.findall(D + "status")
+            if len(fields := (node.text or "").split()) >= 2
+        }
+        if "401" in codes or condition == "denied":
+            return True
+        if (
+            "403" in codes
+            and condition != "query"
+            and not any(
+                path is not None
+                for error in errors
+                for path in missing_read_paths(error, base)
+            )
+        ):
+            return True
+    return False
+
+
 def multistatus(data, discovery=None, *, report_url=None):
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
@@ -178,21 +206,7 @@ def multistatus(data, discovery=None, *, report_url=None):
                     if p.find(D + "prop/" + C + "calendar-data") is not None
                 ),
             ]
-            condition = error_condition(
-                (e for part in relevant for e in part.findall(D + "error")), scoped=True
-            )
-            statuses = {
-                parts[1]
-                for part in relevant
-                for node in part.findall(D + "status")
-                if len(parts := (node.text or "").split()) >= 2
-            }
-            blocked = (
-                condition == "denied"
-                or "401" in statuses
-                or "403" in statuses
-                and condition != "query"
-            )
+            blocked = access_denied(row, relevant, report_url)
             for href in row.findall(D + "href"):
                 try:
                     path = (
@@ -399,18 +413,6 @@ class Client:
             # Failure to inspect an optional property need not deny access.
             # A missing DAV:read grant explicitly named in any diagnostic does.
             missing_read = False
-            independent_403 = any(
-                any(
-                    (status.text or "").split()[1:2] == ["403"]
-                    for status in part.findall(D + "status")
-                )
-                and not any(
-                    path is not None
-                    for error in (part.findall(D + "error") + row.findall(D + "error"))
-                    for path in missing_read_paths(error, actual)
-                )
-                for part in relevant
-            )
             for path in missing_read_paths(row, actual):
                 if path == "":
                     self.partial = True
@@ -426,8 +428,7 @@ class Client:
             )
             read_denied = (
                 missing_read
-                or "401" in codes
-                or ("403" in codes and (independent_403 or condition == "denied"))
+                or access_denied(row, relevant, actual)
                 or any(
                     not rights.intersection({D + "read", D + "all"})
                     for rights in grants

@@ -125,8 +125,10 @@ def reserve():
 def purge(source):
     resources = g.db.execute("DELETE FROM resources WHERE source=?", (source,)).rowcount
     days = g.db.execute("DELETE FROM coverage WHERE source=?", (source,)).rowcount
-    g.db.execute("UPDATE shared SET blocked=1 WHERE id=?", (source,))
-    if resources or days:
+    changed = g.db.execute(
+        "UPDATE shared SET blocked=1 WHERE id=? AND blocked=0", (source,)
+    ).rowcount
+    if changed or resources or days:
         g.db.execute("UPDATE provider SET visibility=visibility+1")
 
 
