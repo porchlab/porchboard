@@ -1,5 +1,8 @@
 import {eventEditor} from './editor.js';
 import {sharing} from './sharing.js';
+import {setupSchedule, showAppointment, showDate} from './schedule.js';
+
+setupSchedule();
 
 const $ = s => document.querySelector(s);
 const status = $('#status');
@@ -112,8 +115,17 @@ function render(previousFocus) {
   const [start, count] = range();
   const days = $('#days');
   days.hidden = $('#sync').hidden = false;
-  days.className = view.value === 'Agenda' ? '' : 'grid';
+  const month = view.value === 'Month';
+  days.className = view.value.toLowerCase();
   days.replaceChildren();
+  if (month) {
+    for (let i=0; i<7; i++) {
+      const title = document.createElement('span');
+      title.className = 'weekday';
+      title.textContent = format(add(start,i), {weekday:'short'});
+      days.append(title);
+    }
+  }
   $('h1').textContent = format(focus, {month:'long', year:'numeric'});
   const visible = events.filter(item => !filter || item.member_ids.includes(filter));
   const choose = id => {
@@ -150,9 +162,10 @@ function render(previousFocus) {
   const upcoming = (calendars.length ? visible : []).filter(e => e.start < add(today,7) && (e.end > now || e.start >= now));
   const identity = (e,area) => JSON.stringify([area,e.source,e.uid,e.recurrence_id]);
   $('#upcoming').replaceChildren(...upcoming.map(e => {
-    const appointment = button(
-    format(e.start.slice(0,10),{month:'short',day:'numeric'})+' · '+(e.all_day ? 'All day' : e.start.slice(11,16))+' '+(e.title || 'Untitled')+' · '+e.calendar,
-    () => openEditor(e));
+    const appointment = button('', () => openEditor(e));
+    const time = format(e.start.slice(0,10),{month:'short',day:'numeric'})+
+      ' · '+(e.all_day ? 'All day' : e.start.slice(11,16));
+    showAppointment(appointment,e,time,who(e));
     appointment.dataset.calendarFocus = identity(e,'upcoming');
     return appointment;
   }));
@@ -167,15 +180,16 @@ function render(previousFocus) {
     const cell = document.createElement('section');
     if (date === today) cell.className = 'today';
     const label = format(date, {weekday:'short', day:'numeric', month:'short'});
-    const link = button(label + (rows.length ? ' · '+rows.length : ''), () => {
-      view.value = 'Agenda';
-      load(date);
-    }, 'date');
+    const outside = month && date.slice(0,7) !== focus.slice(0,7);
+    if (outside) cell.classList.add('outside');
+    const link = button('', () => openDay(date), 'date');
+    showDate(link, date, label, rows.length, date === today, month, outside && format(date,{month:'short'}));
     link.dataset.calendarFocus = date;
     cell.append(link);
     for (const item of rows) {
       const when = item.all_day ? 'All day' : item.start.slice(0,10) < date ? 'Continues' : item.start.slice(11,16);
-      const entry = button(when + ' ' + (item.title || 'Untitled'), () => openEditor(item), 'event');
+      const entry = button('', () => openEditor(item), 'event');
+      showAppointment(entry, item, when, who(item));
       entry.dataset.calendarFocus = identity(item,date);
       cell.append(entry);
     }
@@ -184,7 +198,8 @@ function render(previousFocus) {
   if (focused) {
     const next = Array.from(document.querySelectorAll('[data-calendar-focus]'))
       .find(control => control.dataset.calendarFocus === focused);
-    (next || $('#view')).focus({preventScroll:true});
+    const visibleControl = next?.getClientRects().length ? next : next?.closest('section')?.querySelector('.date');
+    (visibleControl || $('#view')).focus({preventScroll:true});
   }
   $('#empty').textContent = total || incomplete ? '' : 'No events in this view.';
 }
@@ -518,7 +533,10 @@ function move(n) {
 }
 $('#previous').onclick = () => move(-1);
 $('#next').onclick = () => move(1);
-$('#today').onclick = () => load();
+$('#today').onclick = async () => {
+  await load();
+  if (!loading && focus === today) $('#days [aria-current=date]')?.focus();
+};
 $('#verifySession').onclick = () => { if (!loading && locked) void load(wake?.focus); };
 $('#exitSession').onclick = () => $('#signout').click();
 $('#retrySchedule').onclick = $('#refresh').onclick = () => load(focus);
@@ -528,10 +546,23 @@ $('#reconnectSettings').onclick = () => {
   $('#appleId').focus();
 };
 view.onchange = () => load(focus);
-const editor = eventEditor(api, async (date,createdFor,opener) => {
+async function openDay(date) {
+  view.value = 'Agenda';
+  const session = displayed?.session;
+  const previous = document.activeElement;
+  await load(date);
+  if (!displayed || session !== displayed.session || date !== displayed.focus ||
+      loading || (document.activeElement !== previous && document.activeElement !== document.body)) return;
+  const link = $('#days .date');
+  link?.focus({preventScroll:true});
+  link?.scrollIntoView({block:'start'});
+}
+
+const editor = eventEditor(api, async (date,createdFor,opener,showDay) => {
   const session = displayed?.session;
   if (createdFor !== undefined && filter && filter !== createdFor) filter = null;
   invalidateSchedule(false);
+  if (showDay) return openDay(date);
   await load(date);
   if (opener && session && session === displayed?.session && document.activeElement === document.body) {
     const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))

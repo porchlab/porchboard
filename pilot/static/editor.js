@@ -4,7 +4,23 @@ const dialog = $('dialog');
 const form = $('dialog form');
 const fields = form.elements;
 const alert = $('dialog [role=alert]');
+alert.tabIndex = -1;
 const submit = $('dialog .primary');
+
+// A software keyboard can shrink just the visual viewport.
+function adjustDialog() {
+  if (!dialog.open || !window.visualViewport) return;
+  const {height,offsetTop,scale} = window.visualViewport;
+  if (scale !== 1) return;
+  dialog.style.maxHeight = Math.max(1,height - 16)+'px';
+  // Center in the exposed region of the fixed-position layout viewport.
+  dialog.style.top = offsetTop+'px';
+  dialog.style.bottom = Math.max(0,innerHeight-height-offsetTop)+'px';
+  const control = document.activeElement;
+  if (control !== dialog && dialog.contains(control)) control.scrollIntoView({block:'nearest'});
+}
+window.visualViewport?.addEventListener('resize',adjustDialog);
+window.visualViewport?.addEventListener('scroll',adjustDialog);
 
 function basis(event) {
   const [start,end] = event.time_basis || [];
@@ -67,7 +83,7 @@ export function eventEditor(api, refresh, verify) {
       if (!current) return close(true);
       active.item = current;
       const person = people.filter(p => current.member_ids.includes(p.id)).map(p => p.name).join(', ') || 'Everyone';
-      $('#details').textContent = current.calendar+' · '+person+' · Read-only';
+      $('#details').textContent = current.calendar+' · '+person+' · Read-only · '+current.title;
       fields.title.value = current.title;
       fields.all_day.checked = current.all_day;
       for (const key of ['start','end']) {
@@ -140,7 +156,6 @@ export function eventEditor(api, refresh, verify) {
       lines.push('Visible to the household and anyone with access to this calendar. Times in '+opened.zone+'.');
     }
     if (item && !active.readOnly && basis(item)) lines.push('Originally saved as '+basis(item)+'.');
-    if (!item && !opened.fictional && !fields.all_day.checked) lines.push('Saving in '+opened.zone+'.');
     if (item?.recurrence) lines.push(item.recurrence+'.');
     if (item?.series && !active.readOnly) {
       lines.push('These are the first event’s dates. Changes affect the entire series, including past events.');
@@ -167,7 +182,7 @@ export function eventEditor(api, refresh, verify) {
     const preferred = choices.find(c => c.member === filter);
     if (preferred) fields.source.value = preferred.id;
     fields.all_day.checked = !!values?.all_day;
-    $('#details').textContent = item?.calendar ? item.calendar+' · '+person+' · '+(readOnly ? 'Read-only' : 'Editable') : '';
+    $('#details').textContent = item?.calendar ? item.calendar+' · '+person+' · '+(readOnly ? 'Read-only · '+item.title : 'Editable') : '';
     $('#editorHeading').textContent = readOnly ? 'Event details' : item?.series ? 'Edit whole series' : item ? 'Edit event' : 'New event';
     fields.title.value = values?.title || '';
     for (const key of ['start','end']) {
@@ -184,6 +199,8 @@ export function eventEditor(api, refresh, verify) {
     alert.textContent = item?.reason || '';
     explain();
     dialog.showModal();
+    (readOnly ? $('#editorHeading') : creating ? fields.source : fields.title).focus();
+    adjustDialog();
   }
 
   fields.source.onchange = fields.weekly.onchange = explain;
@@ -231,9 +248,13 @@ export function eventEditor(api, refresh, verify) {
       await api('events', deleting ? 'DELETE' : item ? 'PUT' : 'POST', draft);
       if (active !== context) return;
       close();
-      await refresh(deleting || (item?.series && draft.start.slice(0,10) === item.editor.start.slice(0,10))
-        ? opened.focus : draft.start.slice(0,10),
-        !item && !opened.fictional ? context.choices.find(c => c.id === draft.source)?.member : undefined);
+      // A weekly editor shows the master. Return to the opened occurrence
+      // when the user kept the first date of the series.
+      const sameSeries = item?.series && draft.start.slice(0,10) === item.editor.start.slice(0,10);
+      const date = deleting || sameSeries ? item.start.slice(0,10) : draft.start.slice(0,10);
+      await refresh(date,
+        !item && !opened.fictional ? context.choices.find(c => c.id === draft.source)?.member : undefined,
+        undefined, !opened.fictional);
     } catch (error) {
       if (active !== context || error.status === 401) return;
       context.failed = true;
@@ -253,6 +274,7 @@ export function eventEditor(api, refresh, verify) {
       } else {
         alert.textContent = 'Change unconfirmed. Keep this draft and retry when connected. Check iCloud before adding a new copy.';
       }
+      alert.focus();
       alert.scrollIntoView({block:'nearest'});
       if (!opened.fictional) verify();
     } finally {

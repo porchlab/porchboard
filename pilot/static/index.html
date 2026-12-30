@@ -2,13 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>PorchBoard · Household calendar</title>
   <link rel="stylesheet" href="/static/calendar.css">
   <script type="module" src="/static/calendar.js"></script>
 </head>
 <body>
-  <header><strong>PorchBoard</strong><span id="source"></span></header>
+  <header>
+    <strong>PorchBoard</strong>
+    <span id="source"></span>
+    <button id="theme" aria-pressed="false">Dark mode</button>
+  </header>
   <p id="status" role="status">Opening calendar…</p>
   <div id="recovery" hidden>
     <p id="lockedOffline" role="status" hidden>Offline. Reconnect to check your session.</p>
@@ -57,29 +61,32 @@
     <button id="reconnectSettings" hidden>Open connection settings</button>
     <div id="connectionState" role="status"></div>
     <p id="pendingDraft" hidden role="status">Draft hidden while access is unconfirmed. Refresh to recover it before adding another event.</p>
-    <nav aria-label="Calendar">
-      <button id="previous" aria-label="Previous period">‹</button>
-      <button id="today">Today</button>
-      <button id="next" aria-label="Next period">›</button>
-      <select id="view" aria-label="View">
-        <option>Agenda</option><option>Week</option><option>Month</option>
-      </select>
-      <button id="refresh">Refresh</button>
-      <button class="primary" id="create" data-calendar-focus="create">Add event</button>
-    </nav>
-    <h1></h1>
-    <div id="members"></div>
+    <div class="period">
+      <h1></h1>
+      <nav aria-label="Calendar">
+        <button id="previous" aria-label="Previous period">‹</button>
+        <button id="today">Today</button>
+        <button id="next" aria-label="Next period">›</button>
+        <select id="view" aria-label="View">
+          <option>Agenda</option><option>Week</option><option>Month</option>
+        </select>
+        <button id="refresh">Refresh</button>
+        <button class="primary" id="create" data-calendar-focus="create">Add event</button>
+      </nav>
+    </div>
+    <div id="members" role="group" aria-label="Filter by member"></div>
     <div id="sync" aria-live="polite"></div>
+    <a href="#days" class="skip">Skip to schedule</a>
     <aside id="dashboard" hidden>
       <h2>Next seven days</h2>
       <div id="upcoming"></div>
     </aside>
     <p id="empty"></p>
-    <div id="days"></div>
+    <div id="days" role="region" aria-label="Daily schedule" tabindex="-1"></div>
   </main>
   <dialog aria-labelledby="editorHeading">
     <form method="post" autocomplete="off">
-      <h2 id="editorHeading">New event</h2>
+      <h2 id="editorHeading" tabindex="-1">New event</h2>
       <label id="destination" hidden>Calendar<select name="source"></select></label>
       <div id="details"></div>
       <label>Event title<input name="title" required maxlength="180"></label>
@@ -93,9 +100,11 @@
       <div id="editorState" role="status"></div>
       <p role="alert"></p>
       <div id="comparison"></div>
-      <button type="button" id="remove" hidden>Delete</button>
-      <button type="button" id="cancel">Cancel</button>
-      <button class="primary">Save</button>
+      <div class="actions">
+        <button type="button" id="remove" hidden>Delete</button>
+        <button type="button" id="cancel">Cancel</button>
+        <button class="primary">Save</button>
+      </div>
     </form>
   </dialog>
 </body>
