@@ -135,7 +135,7 @@ def missing_read_paths(root, base):
                 try:
                     yield urlsplit(target(base, link.text)).path.rstrip("/") + "/"
                 except Unavailable:
-                    yield None
+                    yield ""  # Named but invalid, distinct from an unnamed denial.
 
 
 def multistatus(data, discovery=None, *, report_url=None):
@@ -153,15 +153,32 @@ def multistatus(data, discovery=None, *, report_url=None):
             for path in missing_read_paths(root, report_url)
         ):
             raise ReadDenied
-        for row in root.findall(D + "response"):
-            status = row.findtext(D + "status", "").split()[1:2]
-            if status not in (["403"], ["404"], ["410"]):
-                continue
-            if (
-                status == ["403"]
-                and error_condition(row.findall(D + "error")) == "query"
-            ):
-                continue
+        for row in rows:
+            # A denial can name an individual event or the collection,
+            # and can be a property status for the requested event data.
+            relevant = [
+                row,
+                *(
+                    p
+                    for p in row.findall(D + "propstat")
+                    if p.find(D + "prop/" + C + "calendar-data") is not None
+                ),
+            ]
+            condition = error_condition(
+                (e for part in relevant for e in part.findall(D + "error")), scoped=True
+            )
+            statuses = {
+                parts[1]
+                for part in relevant
+                for node in part.findall(D + "status")
+                if len(parts := (node.text or "").split()) >= 2
+            }
+            blocked = (
+                condition == "denied"
+                or "401" in statuses
+                or "403" in statuses
+                and condition != "query"
+            )
             for href in row.findall(D + "href"):
                 try:
                     path = (
@@ -169,7 +186,9 @@ def multistatus(data, discovery=None, *, report_url=None):
                     )
                 except Unavailable:
                     continue
-                if path == collection:
+                if path.startswith(collection) and blocked:
+                    raise ReadDenied
+                if path == collection and statuses & {"404", "410"}:
                     raise ReadDenied
     incomplete = (
         bool((root.text or "").strip())
@@ -333,7 +352,9 @@ class Client:
             # A missing DAV:read grant explicitly named in any diagnostic does.
             missing_read = False
             for path in missing_read_paths(row, actual):
-                if path is None:
+                if path == "":
+                    self.partial = True
+                elif path is None:
                     missing_read = True
                 elif path == urlsplit(actual).path.rstrip("/") + "/":
                     raise Reconnect

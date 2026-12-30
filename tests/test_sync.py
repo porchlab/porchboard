@@ -610,3 +610,38 @@ def test_lost_deselect_response(tmp_path, monkeypatch, page):
         ).click()
         expect(page.locator(".event")).to_have_count(2)
         expect(page.locator("#upcoming")).not_to_contain_text("Move")
+
+
+def test_event_denial_and_unresolvable_privilege_target(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if phase == "invalid" and url.endswith("/home/"):
+            home = response(
+                "/home/", "<d:resourcetype><d:collection/></d:resourcetype>"
+            ).replace(
+                "</d:response>",
+                "<d:error><d:need-privileges><d:resource><d:href>/home/bad name/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:response>",
+            )
+            return multi(home)
+        if method == "REPORT" and url.endswith("/green/"):
+            extra = "<d:error><c:valid-filter/></d:error>" if phase == "query" else ""
+            return multi(
+                "<d:response><d:href>/home/green/one.ics</d:href><d:status>HTTP/1.1 403 Forbidden</d:status>"
+                + extra
+                + "</d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for phase in ["invalid", "query", "denied"]:
+        result = client.get(SCHEDULE).json
+        assert len(result["events"]) == (2 if phase == "denied" else 4)
+        if phase == "denied":
+            assert all(e["calendar"] == "School" for e in result["events"])
