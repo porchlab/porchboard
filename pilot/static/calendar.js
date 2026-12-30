@@ -189,6 +189,7 @@ function render() {
 
 const {clear:clearSharing, refreshMembers} = sharing(api, button, () => members);
 function hideManager() {
+  $('#reconnectSettings').hidden = true;
   $('#manage').hidden = true;
   $('#manage').open = false;
   clearSharing();
@@ -373,12 +374,7 @@ async function load(date, retryConflict = true, automatic = false) {
     wake = undefined;
     if (!fictional) {
       planRefresh(schedule.unavailable || schedule.calendars?.some(c => c.stale));
-      if (schedule.reconnect && settings.role === 'manager') {
-        $('#setup').append(' ', button('Open connection settings', () => {
-          $('#manage').open = true;
-          $('#appleId').focus();
-        }));
-      }
+      $('#reconnectSettings').hidden = !schedule.reconnect || settings.role !== 'manager';
     }
   } catch (error) {
     if (token !== generation) return;
@@ -485,11 +481,22 @@ $('#previous').onclick = () => move(-1);
 $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
 $('#refresh').onclick = () => load(focus);
+$('#reconnectSettings').onclick = () => {
+  if ($('#manage').hidden) return;
+  $('#manage').open = true;
+  $('#appleId').focus();
+};
 view.onchange = () => load(focus);
-const editor = eventEditor(api, async (date,createdFor) => {
+const editor = eventEditor(api, async (date,createdFor,opener) => {
+  const session = displayed?.session;
   if (createdFor !== undefined && filter && filter !== createdFor) filter = null;
   invalidateSchedule(false);
   await load(date);
+  if (opener && session && session === displayed?.session && document.activeElement === document.body) {
+    const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))
+      .find(node => node.dataset.calendarFocus === opener && !node.hidden);
+    (control || $('#view')).focus({preventScroll:true});
+  }
 }, () => { if (displayed && !displayed.fictional) void checkSession(); });
 
 function openEditor(item) {

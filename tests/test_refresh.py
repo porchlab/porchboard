@@ -329,3 +329,30 @@ def test_escape_returns_to_refreshed_opener(tmp_path, monkeypatch, page):
             tick(page, 20)
             page.keyboard.press("Escape")
             expect(opener).to_be_focused()
+
+
+def test_reconnect_keeps_focus_and_opens_manager(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, owner)
+        server.password = "revoked"
+        tick(page, 20)
+        control = page.get_by_role("button", name="Open connection settings")
+        control.focus()
+        tick(page, 20)
+        expect(control).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(page.locator("#appleId")).to_be_focused()
+
+
+def test_conflict_cancel_preserves_focus_after_reload(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.locator(".event").filter(has_text="Move").focus()
+        page.keyboard.press("Enter")
+        server.files["green"]["two.ics"] = entry("two", "Changed", v=2)
+        page.locator("dialog .primary").click()
+        expect(page.locator("#comparison")).to_contain_text("Changed")
+        page.keyboard.press("Escape")
+        expect(page.locator(".event").filter(has_text="Changed")).to_be_focused()

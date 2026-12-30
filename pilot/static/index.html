@@ -48,6 +48,7 @@
     </div>
     <p id="zoneWarning" role="alert"></p>
     <p id="setup"></p>
+    <button id="reconnectSettings" hidden>Open connection settings</button>
     <div id="connectionState" role="status"></div>
     <p id="pendingDraft" hidden role="status">Draft hidden while access is unconfirmed. Refresh to recover it before adding another event.</p>
     <nav aria-label="Calendar">
@@ -58,7 +59,7 @@
         <option>Agenda</option><option>Week</option><option>Month</option>
       </select>
       <button id="refresh">Refresh</button>
-      <button class="primary" id="create">Add event</button>
+      <button class="primary" id="create" data-calendar-focus="create">Add event</button>
     </nav>
     <h1></h1>
     <div id="members"></div>

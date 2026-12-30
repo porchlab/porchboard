@@ -266,9 +266,9 @@ export function eventEditor(api, refresh, verify) {
 
   function cancel() {
     if (!active || active.saving) return;
-    const {failed, opened} = active;
+    const {failed, opened, opener} = active;
     close(true);
-    if (failed) void refresh(opened.focus);
+    if (failed) void refresh(opened.focus,undefined,opener);
   }
   $('#cancel').onclick = cancel;
   dialog.oncancel = event => { event.preventDefault(); cancel(); };
