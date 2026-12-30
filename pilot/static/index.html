@@ -10,6 +10,10 @@
 <body>
   <header><strong>PorchBoard</strong><span id="source"></span></header>
   <p id="status" role="status">Opening calendar…</p>
+  <div id="recovery" hidden>
+    <button id="verifySession">Verify session</button>
+    <button id="exitSession">Sign out</button>
+  </div>
   <form id="signin" hidden>
     <label>Household access code<input name="code" type="password" autocomplete="off" required></label>
     <button class="primary">Sign in</button>

@@ -188,7 +188,9 @@ function render() {
 }
 
 const {clear:clearSharing, refreshMembers} = sharing(api, button, () => members);
+let reconnectFocus = false;
 function hideManager() {
+  if (document.activeElement === $('#reconnectSettings')) reconnectFocus = true;
   $('#reconnectSettings').hidden = true;
   $('#manage').hidden = true;
   $('#manage').open = false;
@@ -270,7 +272,10 @@ async function load(date, retryConflict = true, automatic = false) {
   const token = ++generation;
   const requestedView = view.value;
   let fictional = false, verifiedSession;
-  if (recovering) status.replaceChildren('Checking access… ', button('Sign out', $('#signout').onclick));
+  if (recovering) {
+    status.textContent = 'Checking access…';
+    $('#verifySession').setAttribute('aria-disabled','true');
+  }
   else if (!background) status.textContent = 'Opening calendar…';
   try {
     const settings = await api('settings');
@@ -369,12 +374,21 @@ async function load(date, retryConflict = true, automatic = false) {
     $('#create').hidden = !settings.fictional && !schedule.calendars?.some(c => c.editable);
     $('#create').disabled = false;
     $('main').hidden = false;
+    if ($('#recovery').contains(document.activeElement)) {
+      (document.activeElement === $('#exitSession') ? $('#signout') : $('#view')).focus();
+    }
+    $('#recovery').hidden = true;
     status.textContent = '';
     if (schedule.unavailable) status.append(button('Retry', () => load(focus)));
     wake = undefined;
     if (!fictional) {
       planRefresh(schedule.unavailable || schedule.calendars?.some(c => c.stale));
-      $('#reconnectSettings').hidden = !schedule.reconnect || settings.role !== 'manager';
+      const reconnect = $('#reconnectSettings');
+      reconnect.hidden = !schedule.reconnect || settings.role !== 'manager';
+      if (reconnectFocus && document.activeElement === document.body && !reconnect.hidden) {
+        reconnect.focus({preventScroll:true});
+      }
+      reconnectFocus = false;
     }
   } catch (error) {
     if (token !== generation) return;
@@ -420,7 +434,8 @@ function lockCalendar(unavailable = false) {
   if (wake) planRefresh(true);
   if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
   status.textContent = (!navigator.onLine ? 'Offline. ' : '') + (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
-  status.append(button('Verify session', () => load(wake?.focus)), button('Sign out', $('#signout').onclick));
+  $('#verifySession').removeAttribute('aria-disabled');
+  $('#recovery').hidden = false;
 }
 
 const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('porch-session') : null;
@@ -440,7 +455,12 @@ let memberSubmission;
 function clearCalendar(error, temporary = false) {
     generation++;
     clearTimeout(timer);
-    if (!temporary) { wake = undefined; failures = 0; }
+    reconnectFocus = false;
+    if (!temporary) {
+      wake = undefined;
+      failures = 0;
+      $('#recovery').hidden = true;
+    }
     notice();
     loading = background = verifyAfterLoad = refreshQueued = false;
     $('#days').removeAttribute('aria-busy');
@@ -480,6 +500,8 @@ function move(n) {
 $('#previous').onclick = () => move(-1);
 $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
+$('#verifySession').onclick = () => { if (!loading && locked) void load(wake?.focus); };
+$('#exitSession').onclick = () => $('#signout').click();
 $('#refresh').onclick = () => load(focus);
 $('#reconnectSettings').onclick = () => {
   if ($('#manage').hidden) return;

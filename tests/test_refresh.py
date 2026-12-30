@@ -341,6 +341,9 @@ def test_reconnect_keeps_focus_and_opens_manager(tmp_path, monkeypatch, page):
         control.focus()
         tick(page, 20)
         expect(control).to_be_focused()
+        with page.expect_response("**/api/events?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(control).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#appleId")).to_be_focused()
 
@@ -356,3 +359,21 @@ def test_conflict_cancel_preserves_focus_after_reload(tmp_path, monkeypatch, pag
         expect(page.locator("#comparison")).to_contain_text("Changed")
         page.keyboard.press("Escape")
         expect(page.locator(".event").filter(has_text="Changed")).to_be_focused()
+
+
+def test_locked_signout_keeps_focus_through_failed_retries(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, owner)
+        page.route("**/api/settings", lambda route: route.abort(), times=2)
+        page.clock.fast_forward(20001)
+        signout = page.get_by_role("button", name="Sign out", exact=True)
+        signout.focus()
+        with page.expect_event(
+            "requestfailed", predicate=lambda req: req.url.endswith("/api/settings")
+        ):
+            page.clock.fast_forward(5001)
+        expect(page.locator("#status")).to_contain_text("unavailable")
+        expect(signout).to_be_focused()
+        tick(page, 10)
+        expect(page.locator("#signout")).to_be_focused()
