@@ -477,3 +477,69 @@ def test_manager_check_sharing_invalidates_schedule(tmp_path, monkeypatch, page)
         expect(page.locator("#setup")).to_contain_text("No calendars shared")
         expect(page.locator(".event")).to_have_count(0)
         expect(page.locator("#upcoming button")).to_have_count(0)
+
+
+def test_named_read_denial_in_home_property(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            home = response(
+                "/home/", "<d:resourcetype><d:collection/></d:resourcetype>"
+            ).replace(
+                "</d:response>",
+                "<d:propstat><d:prop><d:displayname/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status><d:error><d:need-privileges><d:resource><d:href>/home/green/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:propstat></d:response>",
+            )
+            return multi(
+                home
+                + response(
+                    "/home/blue/", "<d:resourcetype><c:calendar/></d:resourcetype>"
+                )
+                + response(
+                    "/home/green/", "<d:resourcetype><c:calendar/></d:resourcetype>"
+                )
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == 2 and all(
+        e["calendar"] == "School" for e in result["events"]
+    )
+
+
+def test_sharing_during_member_add_and_collapse(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    _, app, owner, _ = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        expect(page.locator(".event")).to_have_count(4)
+        page.locator("summary").click()
+        page.locator("#discover").click()
+        row = page.locator("#choices form").filter(has_text="Green")
+        row.get_by_label("Household display name").fill("Draft")
+        page.locator("#member input[name=name]").fill("Reed")
+        page.locator("#member button").click()
+        expect(row.locator("select")).to_contain_text("Reed")
+        expect(row.locator("select")).to_have_value("1")
+        expect(row.get_by_label("Household display name")).to_have_value("Draft")
+        pending = []
+        page.route("**/api/connection/*", lambda r: pending.append(r), times=1)
+        with page.expect_request("**/api/connection/*"):
+            row.get_by_text("Stop sharing").click()
+        page.locator("summary").click()
+        expect(page.locator("#choices")).to_be_empty()
+        pending.pop().continue_()
+        expect(page.locator(".event")).to_have_count(2)
+        expect(page.locator("#upcoming")).not_to_contain_text("Move")

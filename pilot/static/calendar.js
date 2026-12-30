@@ -41,6 +41,12 @@ async function requestJSON(path, method, body, session, signal, order) {
     status.textContent = 'Access denied. Check your role and calendar permissions.';
   }
   const value = await response.json();
+  // A panel can close while the server is still changing sharing.
+  if (session === sessionVersion && path.startsWith('connection') &&
+      (response.status === 409 || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision)))) {
+    invalidateSchedule();
+    void load(focus);
+  }
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
@@ -144,12 +150,7 @@ function render() {
   $('#empty').textContent = total || incomplete ? '' : 'No events in this view.';
 }
 
-const clearSharing = sharing(api, button, (revision, mutated) => {
-  if (mutated || displayed?.revision !== revision) {
-    invalidateSchedule();
-    return load(focus);
-  }
-}, () => members);
+const {clear:clearSharing, refreshMembers} = sharing(api, button, () => members);
 function hideManager() {
   $('#manage').hidden = true;
   $('#manage').open = false;
@@ -252,6 +253,7 @@ async function load(date, retryConflict = true) {
       schedule.events = calendarState.events.map(e => ({...e, editor:null, reason:'Stale calendar. Refresh before editing.'}));
     }
     members = people;
+    refreshMembers();
     calendarState = schedule;
     if (!members.some(p => p.id === filter)) filter = null;
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));

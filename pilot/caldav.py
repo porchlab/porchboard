@@ -277,10 +277,27 @@ class Client:
             ]
             # Failure to inspect an optional property need not deny access.
             # A missing DAV:read grant explicitly named in any diagnostic does.
-            missing_read = any(
-                error.find(".//" + D + "need-privileges//" + D + "read") is not None
-                for error in row.iter(D + "error")
-            )
+            missing_read = False
+            for diagnostic in row.iter(D + "need-privileges"):
+                resources = diagnostic.findall(D + "resource")
+                for resource in resources or [diagnostic]:
+                    if resource.find(".//" + D + "read") is None:
+                        continue
+                    named = resource.findall(D + "href")
+                    if not named:
+                        missing_read = True
+                    for link in named:
+                        try:
+                            path = (
+                                urlsplit(target(actual, link.text)).path.rstrip("/")
+                                + "/"
+                            )
+                        except Unavailable:
+                            self.partial = True
+                            continue
+                        if path == urlsplit(actual).path.rstrip("/") + "/":
+                            raise Reconnect
+                        self.denied.add(digest(account + "\n" + path))
             denied = (
                 missing_read
                 or bool(codes & {"401", "403", "404", "410"})

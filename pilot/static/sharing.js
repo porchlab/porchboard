@@ -1,5 +1,5 @@
 // Credentials are sent once to the same-origin server. No browser storage.
-export function sharing(api, button, changed, people) {
+export function sharing(api, button, people) {
   const comparable = title => title.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
   const get = id => document.getElementById(id);
   const panel = get('icloud');
@@ -96,7 +96,6 @@ export function sharing(api, button, changed, people) {
       const result = await api('connection'+path, method, data);
       if (token !== sequence) return;
       render(result);
-      await changed(result.revision, method !== 'GET');
     } catch (error) {
       if (token !== sequence) return;
       if (error.status === 409) {
@@ -133,5 +132,12 @@ export function sharing(api, button, changed, people) {
     else clear();
   };
   clear();
-  return clear;
+  function refreshMembers() {
+    for (const field of list.querySelectorAll('select')) {
+      const previous = field.value;
+      field.replaceChildren(new Option('Everyone',''),...people().map(p => new Option(p.name,p.id)));
+      field.value = previous;
+    }
+  }
+  return {clear,refreshMembers};
 }
