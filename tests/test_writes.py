@@ -744,3 +744,48 @@ def test_ambiguous_create_moved_before_retry(board, monkeypatch, partial):
     )
     assert len(server.mutations) == 1
     assert not any("/private/" in url for _, url in server.calls)
+
+
+@pytest.mark.parametrize("failure", ["throttle", "deadline", "precheck", "connect"])
+def test_not_sent_and_definitive_rejection_can_retry(board, monkeypatch, failure):
+    from flask import abort, g
+
+    from pilot import sharing, writes
+
+    server, client, state = board
+    data = draft(state)
+    with monkeypatch.context() as patch:
+
+        def reject(url, method, *args):
+            if method == "PUT":
+                if failure == "connect":
+                    raise caldav.NotSent
+                assert failure == "throttle"
+                return 429, {}, b""
+            return server.exchange(url, method, *args)
+
+        patch.setattr(caldav, "exchange", reject)
+        if failure == "deadline":
+            original_read = writes.read
+
+            def expire(dav, *args):
+                result = original_read(dav, *args)
+                dav.deadline = 0
+                return result
+
+            patch.setattr(writes, "read", expire)
+        if failure == "precheck":
+            original_check = sharing.recheck
+
+            def fail_check(*args, **kwargs):
+                original_check(*args, **kwargs)
+                if g.db.execute("SELECT dispatched FROM submissions").fetchone()[0]:
+                    abort(409)
+
+            patch.setattr(sharing, "recheck", fail_check)
+        assert client.post(EVENTS, json=data).status_code == {
+            "throttle": 429,
+            "precheck": 409,
+        }.get(failure, 503)
+    assert client.post(EVENTS, json=data).status_code == 201
+    assert len(server.mutations) == 1

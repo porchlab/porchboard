@@ -216,13 +216,12 @@ def send(client, calendar, draft, zone, location, previous, candidate):
     except caldav.Reconnect:
         raise
     except caldav.Unavailable:
+        if not client.may_have_written:
+            raise
         code = None  # Ambiguous delivery. Read back, never send a second mutation here.
+    if code == 429:
+        return {"error": "iCloud is busy. Retry this draft later."}, 429
     if code == 403:
-        if creating:
-            g.db.execute(
-                "UPDATE submissions SET dispatched=0 WHERE uid=? AND confirmed=0",
-                (uid,),
-            )
         return {"error": "iCloud denied this change. Check calendar permissions."}, 403
     if code in (404, 410):
         forget(calendar.id, key)
@@ -338,77 +337,89 @@ def mutate():
             sync.observe_uid(uid)
         location = url, key, uid, True
     sharing.recheck(row["revision"], write=True, expected_zone=zone.key)
-    with g.db:
-        # Serialize the final permission check and dispatch against local
-        # revocation. Fence out earlier REPORTs even when responses cross.
-        state = g.db.execute(
-            "SELECT blocked,applied FROM shared WHERE id=?", (source,)
-        ).fetchone()
-        if state["blocked"] or sharing.denied_lookup(client, row):
-            abort(403)
-        if state["applied"] > row["attempt"]:
-            return {
-                "error": "The calendar refreshed during this request. Retry your draft to check the latest version."
-            }, 409
-        if locate(draft, calendar, creating) != location:
-            return conflict()
-        if not creating:
-            if not previous or previous.uid != uid:
-                return conflict()
-            if previous.identity["version"] != draft["version"]:
-                return conflict(previous)
-            if (
-                previous.reason
-                or previous.series
-                and draft.get("whole_series") is not True
-            ):
-                abort(403)
-        try:
-            candidate = (
-                None
-                if deleting
-                else prepare(draft, zone, None if creating else previous, uid)
-            )
-        except (KeyError, TypeError, ValueError, OverflowError):
-            abort(400)
-        if creating and not previous and not location[3]:
-            # Claim a single dispatch durably. A missing object on retry
-            # could have moved to an unshared collection. Never replay it.
-            g.db.execute("UPDATE submissions SET dispatched=1 WHERE uid=?", (uid,))
-            g.db.commit()
-            sharing.recheck(row["revision"], write=True, expected_zone=zone.key)
-            current = g.db.execute(
+    claimed = False
+    try:
+        with g.db:
+            # Serialize the final permission check and dispatch against local
+            # revocation. Fence out earlier REPORTs even when responses cross.
+            state = g.db.execute(
                 "SELECT blocked,applied FROM shared WHERE id=?", (source,)
             ).fetchone()
-            if current["blocked"] or sharing.denied_lookup(client, row):
+            if state["blocked"] or sharing.denied_lookup(client, row):
                 abort(403)
-            if current["applied"] > row["attempt"]:
+            if state["applied"] > row["attempt"]:
+                return {
+                    "error": "The calendar refreshed during this request. Retry your draft to check the latest version."
+                }, 409
+            if locate(draft, calendar, creating) != location:
+                return conflict()
+            if not creating:
+                if not previous or previous.uid != uid:
+                    return conflict()
+                if previous.identity["version"] != draft["version"]:
+                    return conflict(previous)
+                if (
+                    previous.reason
+                    or previous.series
+                    and draft.get("whole_series") is not True
+                ):
+                    abort(403)
+            try:
+                candidate = (
+                    None
+                    if deleting
+                    else prepare(draft, zone, None if creating else previous, uid)
+                )
+            except (KeyError, TypeError, ValueError, OverflowError):
+                abort(400)
+            if creating and not previous and not location[3]:
+                # Claim a single dispatch durably. A missing object on retry
+                # could have moved to an unshared collection. Never replay it.
+                g.db.execute("UPDATE submissions SET dispatched=1 WHERE uid=?", (uid,))
+                g.db.commit()
+                claimed = True
+                sharing.recheck(row["revision"], write=True, expected_zone=zone.key)
+                current = g.db.execute(
+                    "SELECT blocked,applied FROM shared WHERE id=?", (source,)
+                ).fetchone()
+                if current["blocked"] or sharing.denied_lookup(client, row):
+                    abort(403)
+                if current["applied"] > row["attempt"]:
+                    return {"error": "Calendar refreshed. Retry your draft."}, 409
+                if g.db.execute(
+                    "SELECT confirmed FROM submissions WHERE uid=?", (uid,)
+                ).fetchone()[0]:
+                    return conflict()
+            barrier = sharing.reserve()
+            g.db.execute(
+                "UPDATE shared SET applied=? WHERE id=?", (barrier["attempt"], source)
+            )
+            client.deadline = min(client.deadline, time.monotonic() + 4)
+            try:
+                return send(
+                    client, calendar, draft, zone, location, previous, candidate
+                )
+            except caldav.Reconnect:
+                for key in sharing.shares():
+                    sharing.purge(key)
+                return {
+                    "error": "Reconnect iCloud. Check the calendar before retrying."
+                }, 424
+            except caldav.ReadDenied:
+                sharing.purge(source)
+                return {
+                    "error": "Read access changed. Check calendar permissions."
+                }, 403
+            except caldav.Unavailable:
+                return {
+                    "error": "iCloud could not confirm the change. Check the calendar before retrying."
+                }, 503
+    finally:
+        # Outside the dispatch transaction so even an authorization abort
+        # rolls back before we release a claim that could not have been sent.
+        if claimed and not client.may_have_written:
+            with g.db:
                 g.db.execute(
                     "UPDATE submissions SET dispatched=0 WHERE uid=? AND confirmed=0",
                     (uid,),
                 )
-                return {"error": "Calendar refreshed. Retry your draft."}, 409
-            if g.db.execute(
-                "SELECT confirmed FROM submissions WHERE uid=?", (uid,)
-            ).fetchone()[0]:
-                return conflict()
-        barrier = sharing.reserve()
-        g.db.execute(
-            "UPDATE shared SET applied=? WHERE id=?", (barrier["attempt"], source)
-        )
-        client.deadline = min(client.deadline, time.monotonic() + 4)
-        try:
-            return send(client, calendar, draft, zone, location, previous, candidate)
-        except caldav.Reconnect:
-            for key in sharing.shares():
-                sharing.purge(key)
-            return {
-                "error": "Reconnect iCloud. Check the calendar before retrying."
-            }, 424
-        except caldav.ReadDenied:
-            sharing.purge(source)
-            return {"error": "Read access changed. Check calendar permissions."}, 403
-        except caldav.Unavailable:
-            return {
-                "error": "iCloud could not confirm the change. Check the calendar before retrying."
-            }, 503

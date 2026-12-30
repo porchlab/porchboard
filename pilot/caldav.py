@@ -23,6 +23,10 @@ class Unavailable(Exception):
     """Only fixed messages cross the provider boundary."""
 
 
+class NotSent(Unavailable):
+    """No request bytes could have reached the provider."""
+
+
 class Reconnect(Unavailable):
     pass
 
@@ -68,8 +72,19 @@ def exchange(url, method, headers, body, timeout):
     deadline = time.monotonic() + timeout
     conn = HTTPSConnection(parts.hostname, timeout=timeout)
     try:
+        if method in ("PUT", "DELETE"):
+            try:
+                conn.connect()
+            except (OSError, HTTPException):
+                raise NotSent from None
+            if time.monotonic() >= deadline:
+                raise NotSent
         conn.request(method, parts.path, body, headers)
         response = conn.getresponse()
+        if method in ("PUT", "DELETE"):
+            # We always verify the object with a separate GET. A failure
+            # reading an unused error body cannot obscure a known rejection.
+            return response.status, {}, b""
         data = bytearray()
         while len(data) <= LIMIT:
             remaining = deadline - time.monotonic()
@@ -300,6 +315,7 @@ class Client:
         self.lookup_paths = set()
         self.partial = False
         self.deadline = time.monotonic() + 11
+        self.may_have_written = False
 
     def remember_lookup(self, url):
         path = urlsplit(url).path.rstrip("/") + "/"
@@ -318,9 +334,14 @@ class Client:
                 remaining = self.deadline - time.monotonic()
                 if remaining <= 0:
                     raise Unavailable
+                mutation = method in ("PUT", "DELETE")
+                if mutation:
+                    self.may_have_written = True
                 code, fields, data = exchange(
                     url, method, headers, body, min(remaining, 5)
                 )
+                if mutation and 400 <= code < 500 and code not in (408, 409, 412):
+                    self.may_have_written = False
                 if code == 401:
                     raise Reconnect
                 if code in (301, 302, 307, 308) and method == "PROPFIND":
@@ -328,6 +349,10 @@ class Client:
                     self.remember_lookup(url)
                     continue
                 return url, code, fields, data
+        except NotSent:
+            if method in ("PUT", "DELETE"):
+                self.may_have_written = False
+            raise
         except (OSError, HTTPException, ValueError, UnicodeError, OverflowError):
             raise Unavailable from None
         raise Unavailable
