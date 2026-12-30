@@ -430,7 +430,15 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
     }
   };
 }
+let foregroundEpoch = 0;
+function foreground() {
+  foregroundEpoch++;
+  hideManager();
+  void checkSession();
+}
+
 async function checkSession() {
+  const epoch = foregroundEpoch;
   if (loading) {
     // Verification will run after navigation. Do not leave discovery data
     // or an unsubmitted password available while waiting for the provider.
@@ -458,8 +466,9 @@ async function checkSession() {
     if (requestedAt >= validUntil) return lockCalendar();
     try {
       const [settings, people] = await Promise.all([api('settings'), api('members')]);
-      if (token !== generation || settings.order < lastVerified) return;
+      if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
+      if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
       if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
@@ -467,7 +476,7 @@ async function checkSession() {
 }
 window.addEventListener('pagehide', () => clearCalendar({}));
 window.addEventListener('pageshow', e => { if (e.persisted) load(); });
-window.addEventListener('focus', checkSession);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
+window.addEventListener('focus', foreground);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) foreground(); });
 setInterval(checkSession, 30000);
 load();

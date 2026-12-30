@@ -251,3 +251,26 @@ def test_foreground_while_schedule_is_stalled(tmp_path, monkeypatch, page):
         expect(page.locator("#appPassword")).to_have_value("")
         pending.pop().continue_()
         expect(page.locator("#role")).to_have_text("member")
+
+
+def test_foreground_pending_verification(tmp_path, monkeypatch, page):
+    _, app, owner, _ = setup(tmp_path, monkeypatch)
+    login(app, owner).post(ENDPOINT, json=LOGIN)
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("summary").click()
+        page.locator("#discover").click()
+        expect(page.locator("#choices")).to_contain_text("Private")
+        page.locator("#appPassword").fill(PASSWORD)
+        pending = []
+        page.route("**/api/settings", lambda r: pending.append(r), times=1)
+        with page.expect_request("**/api/settings"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#manage")).to_be_hidden()
+        expect(page.locator("#choices")).to_be_empty()
+        expect(page.locator("#appPassword")).to_have_value("")
+        pending.pop().continue_()
+        expect(page.locator("#manage")).to_be_visible()
+        expect(page.locator("#choices")).to_be_empty()
