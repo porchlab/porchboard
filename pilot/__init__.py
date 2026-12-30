@@ -42,6 +42,11 @@ def create_app(*, fictional=False, directory=None, secure=False):
     def failure(error):
         return {"error": error.name}, error.code
 
+    @app.errorhandler(Exception)
+    def unexpected(_error):
+        # Provider libraries may include private payloads in exception text.
+        return {"error": "Internal server error"}, 500
+
     if fictional:
         install_fixture(app)
     else:

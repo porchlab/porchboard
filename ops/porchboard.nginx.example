@@ -1,0 +1,26 @@
+# Install on a dedicated private HTTPS listener. Replace every placeholder.
+server {
+    listen PRIVATE_BIND_IP:443 ssl default_server;
+    server_name PILOT_DNS_NAME;
+    ssl_certificate /etc/nginx/pilot/fullchain.pem;
+    ssl_certificate_key /etc/nginx/pilot/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    access_log off;
+    error_log /dev/null crit;
+    if ($host != PILOT_DNS_NAME) { return 421; }
+    client_max_body_size 32k;
+    client_body_buffer_size 64k;
+    location / {
+        proxy_pass http://127.0.0.1:8090;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-For "";
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_next_upstream off;
+    }
+}

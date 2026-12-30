@@ -313,6 +313,10 @@ def send(client, calendar, draft, zone, location, previous, candidate):
 
 
 def mutate():
+    # Authorization has already acquired BEGIN IMMEDIATE. Never reserve,
+    # discover or send an event mutation while recovering a household.
+    if household.recovering(g.db):
+        abort(403)
     draft = household.payload()
     if draft.get("session") != household.browser_session():
         return {

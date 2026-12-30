@@ -1,0 +1,28 @@
+[Unit]
+Description=Private PorchBoard calendar
+After=network.target
+RequiresMountsFor=/var/lib/porchboard
+
+[Service]
+User=porchboard
+Group=porchboard
+WorkingDirectory=/opt/porchboard/current
+Environment=PORCH_DATA=/var/lib/porchboard
+ExecStartPre=/usr/bin/test -s /var/lib/porchboard/household.sqlite
+ExecStart=/opt/porchboard/current/.venv/bin/python -B -m pilot --secure
+ExecStartPost=/usr/bin/curl --noproxy "*" --fail --silent --max-time 3 --retry 5 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8090/healthz
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/porchboard
+InaccessiblePaths=-/etc/porchboard -/var/backups/porchboard
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
