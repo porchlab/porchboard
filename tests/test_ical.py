@@ -502,7 +502,7 @@ def test_weekly_count_budget_ignores_gap_slots():
     assert not series.between(date(2026, 1, 1), date(2026, 1, 14))
 
 
-def test_editor_keeps_visible_range_while_navigating(page):
+def test_editor_waits_for_displayed_range_while_navigating(page):
     from conftest import serve
     from playwright.sync_api import expect
 
@@ -522,12 +522,16 @@ def test_editor_keeps_visible_range_while_navigating(page):
         page.route("**/api/events?*", lambda route: pending.append(route))
         with page.expect_request("**/api/events?*"):
             page.locator("#next").click()
-        workshop.click()
+        expect(page.locator("#days")).to_have_js_property("inert", True)
+        workshop.dispatch_event("click")
+        expect(page.locator("dialog")).not_to_be_visible()
         pending.pop().continue_()
         expect(page.locator("h1")).to_contain_text("April")
+        expect(page.locator("#days")).to_have_js_property("inert", False)
         page.unroute("**/api/events?*")
+        workshop.click()
         with page.expect_request(lambda r: r.method == "PUT") as saving:
             page.get_by_role("button", name="Save", exact=True).click()
         data = saving.value.post_data_json
-        assert (data["view_start"], data["view_stop"]) == ("2026-03-01", "2026-04-12")
+        assert (data["view_start"], data["view_stop"]) == ("2026-03-29", "2026-05-10")
         expect(page.locator("dialog")).not_to_be_visible()

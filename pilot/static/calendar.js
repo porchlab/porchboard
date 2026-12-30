@@ -118,6 +118,7 @@ function renew(settings, requestedAt) {
 let loading = false, verifyAfterLoad = false, displayed;
 async function load(date) {
   loading = true;
+  $('#days').inert = true;
   if (locked) {
     // Neither old authorization probes nor the old deadline apply to a replacement cookie.
     locked = false;
@@ -204,6 +205,7 @@ async function load(date) {
   } finally {
     if (token === generation) {
       loading = false;
+      $('#days').inert = false;
       verifyAfterLoad = false;
     }
   }
@@ -272,6 +274,7 @@ $('#today').onclick = () => load();
 view.onchange = () => load(focus);
 let editing;
 function openEditor(item) {
+  if (loading) return;
   editing = item && {...item, view_start:displayed.start, view_stop:displayed.stop};
   form.reset();
   const fields = item?.editor || item;
