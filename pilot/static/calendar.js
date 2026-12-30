@@ -321,7 +321,9 @@ async function load(date, retryConflict = true, automatic = false) {
     if (schedule.unavailable && calendarState?.calendars?.length) {
       // The server may have committed a revocation before the response
       // was lost. Revalidate before reusing any browser-held data.
+      background = false;
       verifyAfterLoad = true;
+      editor.suspend();
       hiddenFocus = document.activeElement?.closest('#days,#dashboard') && document.activeElement.dataset.calendarFocus;
       $('#days').hidden = $('#dashboard').hidden = $('#sync').hidden = true;
     }
@@ -373,7 +375,9 @@ async function load(date, retryConflict = true, automatic = false) {
       : settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
       ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
       : 'No calendars shared yet. Ask a manager to set up your household.';
-    $('#create').hidden = !settings.fictional && !schedule.calendars?.some(c => c.editable);
+    const canCreate = settings.fictional || schedule.calendars?.some(c => c.editable);
+    if (!canCreate && document.activeElement === $('#create')) $('#view').focus();
+    $('#create').hidden = !canCreate;
     $('#create').disabled = false;
     $('main').hidden = false;
     if ($('#recovery').contains(document.activeElement)) {
@@ -521,7 +525,7 @@ const editor = eventEditor(api, async (date,createdFor,opener) => {
   await load(date);
   if (opener && session && session === displayed?.session && document.activeElement === document.body) {
     const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))
-      .find(node => node.dataset.calendarFocus === opener && !node.hidden);
+      .find(node => node.dataset.calendarFocus === opener && node.getClientRects().length && !node.disabled);
     (control || $('#view')).focus({preventScroll:true});
   }
 }, () => { if (displayed && !displayed.fictional) void checkSession(); });

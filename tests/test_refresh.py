@@ -405,3 +405,35 @@ def test_schedule_retry_and_offline_recovery(tmp_path, monkeypatch, page):
         page.context.set_offline(False)
         expect(page.locator("#recovery")).to_be_hidden()
         expect(page.locator("#days")).to_be_visible()
+
+
+def test_cached_data_stays_hidden_during_verification(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.locator("#create").focus()
+        pending = []
+
+        def fail(route):
+            page.route("**/api/settings", lambda r: pending.append(r), times=1)
+            route.fulfill(status=503, json={})
+
+        page.route("**/api/events?*", fail, times=1)
+        page.clock.fast_forward(20001)
+        expect(page.locator("#days")).to_be_hidden()
+        page.locator("#members").get_by_text("River").click()
+        expect(page.locator("#days")).to_be_hidden()
+        expect(page.locator("#dashboard")).to_be_hidden()
+        page.locator("#create").click()
+        expect(page.locator("dialog")).to_be_hidden()
+        page.locator("#create").focus()
+        pending.pop().continue_()
+        expect(page.locator("#view")).to_be_focused()
+        expect(page.locator("#create")).to_be_hidden()
+        tick(page, 5)
+        page.locator("#create").click()
+        server.failures["green"] = 503
+        tick(page, 20)
+        expect(page.locator("#create")).to_be_hidden()
+        page.keyboard.press("Escape")
+        expect(page.locator("#view")).to_be_focused()

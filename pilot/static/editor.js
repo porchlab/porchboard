@@ -29,7 +29,7 @@ export function eventEditor(api, refresh, verify) {
     dialog.close();
     if (restore && opener) {
       const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))
-        .find(node => node.dataset.calendarFocus === opener);
+        .find(node => node.dataset.calendarFocus === opener && node.getClientRects().length && !node.disabled);
       (control || $('#view')).focus({preventScroll:true});
     }
     form.reset();
