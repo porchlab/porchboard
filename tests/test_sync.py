@@ -303,3 +303,34 @@ def test_missing_home_and_failed_resource_type_with_denied_grant(tmp_path, monke
             sum(c["stale"] for c in result["calendars"])
             == {"bad": 2, "missing": 1, "denied": 0}[phase]
         )
+
+
+def test_filter_error_and_broken_sibling(tmp_path, monkeypatch):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if method == "REPORT":
+            return (
+                403,
+                {},
+                f'<error xmlns="DAV:"><{phase} xmlns="urn:ietf:params:xml:ns:caldav"/></error>'.encode(),
+            )
+        if url.endswith("/home/") and phase == "mixed":
+            return multi(
+                "<d:response><d:href>/home/green/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response><d:response/>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for phase in ("supported-filter", "valid-filter", "mixed"):
+        result = client.get(SCHEDULE).json
+        assert len(result["events"]) == (2 if phase == "mixed" else 4)
+        assert all(c["stale"] for c in result["calendars"])
+        if phase == "mixed":
+            assert all(e["calendar"] == "School" for e in result["events"])

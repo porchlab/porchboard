@@ -64,7 +64,7 @@ def report(client, calendar, start, stop):
         body.encode(),
         {"Depth": "1", "Content-Type": "application/xml; charset=utf-8"},
     )
-    if code == 403 and caldav.query_limit(data):
+    if code == 403 and caldav.query_error(data):
         raise Unavailable
     if code in (403, 404, 410):
         raise Denied

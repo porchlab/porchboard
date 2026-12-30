@@ -78,35 +78,49 @@ def exchange(url, method, headers, body, timeout):
         conn.close()
 
 
-def query_limit(data):
+def query_error(data):
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
         return False
+    known = {
+        D + "number-of-matches-within-limits",
+        C + "supported-filter",
+        C + "valid-filter",
+        C + "valid-calendar-data",
+        C + "supported-calendar-data",
+        C + "valid-timezone",
+        C + "supported-collation",
+        D + "supported-report",
+    }
     return (
         root.tag == D + "error"
-        and root.find(D + "number-of-matches-within-limits") is not None
-        and root.find(D + "need-privileges") is None
+        and bool(len(root))
+        and all(e.tag in known for e in root)
     )
 
 
-def multistatus(data):
+def multistatus(data, discovery=None):
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
         raise Unavailable from None
-    if root.tag != D + "multistatus" or root.find(D + "error") is not None:
-        raise Unavailable
-    if (root.text or "").strip() or any(
-        child.tag not in {D + "response", D + "responsedescription"}
-        or (child.tail or "").strip()
-        for child in root
-    ):
+    if root.tag != D + "multistatus":
         raise Unavailable
     rows = root.findall(D + "response")
-    if not rows and len(root):
-        raise Unavailable
-    if any(len(row.findall(D + "href")) != 1 for row in rows):
+    incomplete = (
+        bool((root.text or "").strip())
+        or any(
+            child.tag not in {D + "response", D + "responsedescription"}
+            or (child.tail or "").strip()
+            for child in root
+        )
+        or (not rows and len(root) > 0)
+    )
+    if discovery is not None:
+        # A bad sibling must not erase a confirmed denial on another row.
+        discovery.partial |= incomplete
+    elif incomplete or any(len(row.findall(D + "href")) != 1 for row in rows):
         raise Unavailable
     return rows
 
@@ -174,13 +188,17 @@ class Client:
             body,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
-        if code == 403 and query_limit(data):
+        if code == 403 and query_error(data):
             raise Unavailable
         if code in (403, 410):
             raise Reconnect
-        if code != 207 or "content-range" in headers:
+        if code != 207:
             raise Unavailable
-        return actual, multistatus(data)
+        if "content-range" in headers:
+            if not depth:
+                raise Unavailable
+            self.partial = True
+        return actual, multistatus(data, self if depth else None)
 
     def link(self, url, name, tag):
         actual, rows = self.propfind(url, f"<{name}/>")
@@ -212,9 +230,13 @@ class Client:
         found = {}
         home_ok = False
         for row in rows:
-            props = properties(row)
-            kind = props.get(D + "resourcetype")
-            url = target(actual, row.findtext(D + "href")).rstrip("/") + "/"
+            try:
+                if len(row.findall(D + "href")) != 1:
+                    raise Unavailable
+                url = target(actual, row.findtext(D + "href")).rstrip("/") + "/"
+            except Unavailable:
+                self.partial = True
+                continue
             key = digest(account + "\n" + urlsplit(url).path)
             # Optional properties commonly have a separate 404 propstat.
             # Only the row or its resource type establishes removal.
@@ -231,6 +253,20 @@ class Client:
                 for p in relevant
                 if len(parts := p.findtext(D + "status", "").split()) >= 2
             }
+            if codes & {"403", "404", "410"}:
+                self.denied.add(key)
+                found.pop(key, None)
+                if url.rstrip("/") == actual.rstrip("/"):
+                    raise Reconnect
+                continue
+            if key in self.denied:
+                continue
+            try:
+                props = properties(row)
+            except Unavailable:
+                self.incomplete.add(key)
+                continue
+            kind = props.get(D + "resourcetype")
             permissions = props.get(D + "current-user-privilege-set")
             grants = (
                 set()
@@ -246,14 +282,6 @@ class Client:
                 bool(grants & {D + "all", D + "write"})
                 or {D + "write-content", D + "bind", D + "unbind"} <= grants
             )
-            if codes & {"403", "404", "410"}:
-                self.denied.add(key)
-                found.pop(key, None)
-                if url.rstrip("/") == actual.rstrip("/"):
-                    raise Reconnect
-                continue
-            if key in self.denied:
-                continue
             if kind is None or codes - {"200"}:
                 if not readable:
                     self.denied.add(key)
@@ -279,7 +307,10 @@ class Client:
                 self.denied.add(key)
                 continue
             if key in found:
-                raise Unavailable
+                if not readable or not found[key].readable:
+                    self.denied.add(key)
+                self.incomplete.add(key)
+                continue
             label = props.get(D + "displayname")
             title = label.text if label is not None else ""
             if not title or any(
@@ -288,4 +319,6 @@ class Client:
                 title = "Calendar " + key[:6]
             found[key] = Collection(key, url, title[:180], readable, writable)
         self.partial |= not home_ok
+        for key in self.incomplete | self.denied:
+            found.pop(key, None)
         return account, found
