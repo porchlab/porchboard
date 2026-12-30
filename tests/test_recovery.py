@@ -287,6 +287,15 @@ def test_recovery_backups_preserve_revocations_and_originals(household_store):
     assert len(list(copies.glob("porchboard-recovery-*.pbb"))) == 14
     flags = json.loads(Fernet(key.read_bytes()).decrypt(latest.read_bytes()))["tables"]
     assert flags["access"] == [["owner", "manager"]]
+    with closing(household.connect(restored / "household.sqlite")) as db:
+        assert household.revoke(db, "owner")
+    latest = recovery.backup(restored, key, copies)
+    assert (
+        json.loads(Fernet(key.read_bytes()).decrypt(latest.read_bytes()))["tables"][
+            "access"
+        ]
+        == []
+    )
     for _ in range(15):
         recovery.backup(data, key, copies)
     assert len(list(copies.glob("porchboard-recovery-*.pbb"))) == 14
@@ -295,4 +304,11 @@ def test_recovery_backups_preserve_revocations_and_originals(household_store):
     recovery.restore(clean, key, latest)
     with closing(household.connect(clean / "household.sqlite")) as db:
         assert household.recovering(db)
+        assert not db.execute("SELECT 1 FROM access").fetchone()
+        fresh = household.invite(db, "fresh", "manager")
+    assert (
+        login(create_app(directory=clean), fresh)
+        .get("/api/settings")
+        .json["recovering"]
+    )
     assert not server.mutations

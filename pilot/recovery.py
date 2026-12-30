@@ -98,7 +98,7 @@ def backup(data, key, archives):
             name: db.execute(f"SELECT {cols} FROM {name}").fetchall()
             for name, cols in FIELDS.items()
         }
-        if len(rows["settings"]) != 1 or not rows["access"]:
+        if len(rows["settings"]) != 1:
             raise ValueError("Uninitialized household")
     token = vault.encrypt(json.dumps(dict(version=1, tables=rows)).encode())
     stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S%f")

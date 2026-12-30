@@ -145,6 +145,11 @@ an unsaved browser draft or of an event already deleted from iCloud.
    systemctl start porchboard.service
    ```
 
+   An empty access list is a valid snapshot after all invitations have
+   been revoked. If there is no approved manager label to reissue, use
+   `pilot_operator pilot invite NEW_LABEL manager` with a new, explicitly
+   approved label instead of the reissue command.
+
 3. Keep access limited to the recovery manager. Old sessions and codes
    fail. Each restored label is inactive until explicitly reissued with
    its original role. Revoke obsolete labels, including invitations revoked
