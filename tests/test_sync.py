@@ -645,3 +645,28 @@ def test_event_denial_and_unresolvable_privilege_target(tmp_path, monkeypatch):
         assert len(result["events"]) == (2 if phase == "denied" else 4)
         if phase == "denied":
             assert all(e["calendar"] == "School" for e in result["events"])
+
+
+def test_missing_report_property_is_not_collection_removal(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if method == "REPORT" and url.endswith("/green/"):
+            return multi(body)
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for status in ["404", "410"]:
+        body = response("/home/green/", "<c:calendar-data/>").replace(
+            "200 OK", status + " Missing"
+        )
+        result = client.get(SCHEDULE).json
+        assert len(result["events"]) == 4 and result["calendars"][0]["stale"]
+    body = "<d:response><d:href>/home/green/</d:href><d:status>HTTP/1.1 410 Gone</d:status></d:response>"
+    assert len(client.get(SCHEDULE).json["events"]) == 2
