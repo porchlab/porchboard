@@ -361,3 +361,33 @@ def test_multi_href_duplicates_and_home_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(caldav, "exchange", wrapped)
     for body, count in [(home + one + limit, 4), (duplicate + one, 2), (denied, 0)]:
         assert len(client.get(SCHEDULE).json["events"]) == count
+
+
+def test_query_diagnostics_and_listing_limit_status(tmp_path, monkeypatch):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if phase == "report" and method == "REPORT":
+            return (
+                403,
+                {},
+                b'<error xmlns="DAV:"><supported-filter xmlns="urn:ietf:params:xml:ns:caldav"/><hint xmlns="urn:vendor"/></error>',
+            )
+        if phase != "report" and url.endswith("/home/"):
+            denied = "<d:need-privileges/>" if phase == "denied" else ""
+            return multi(
+                f"<d:response><d:href>/home/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status><d:error><d:number-of-matches-within-limits/><d:responsedescription/>{denied}</d:error></d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for phase in ("report", "listing", "denied"):
+        result = client.get(SCHEDULE).json
+        assert len(result["events"]) == (0 if phase == "denied" else 4)
+        assert all(c["stale"] for c in result["calendars"])

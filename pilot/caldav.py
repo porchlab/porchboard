@@ -83,6 +83,10 @@ def query_error(data):
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
         return False
+    return root.tag == D + "error" and query_condition(root)
+
+
+def query_condition(error):
     known = {
         D + "number-of-matches-within-limits",
         C + "supported-filter",
@@ -93,10 +97,14 @@ def query_error(data):
         C + "supported-collation",
         D + "supported-report",
     }
-    return (
-        root.tag == D + "error"
-        and bool(len(root))
-        and all(e.tag in known for e in root)
+    tags = {node.tag for node in error.iter()}
+    return bool(tags & known) and not tags.intersection(
+        {
+            D + "need-privileges",
+            D + "not-authenticated",
+            D + "no-privilege",
+            D + "permission-denied",
+        }
     )
 
 
@@ -241,12 +249,18 @@ class Client:
                     if p.find(D + "prop/" + D + "resourcetype") is not None
                 ),
             ]
-            codes = {
-                parts[1]
-                for p in relevant
-                for node in p.findall(D + "status")
-                if len(parts := (node.text or "").split()) >= 2
-            }
+            codes = set()
+            for part in relevant:
+                errors = part.findall(D + "error")
+                query_failed = any(query_condition(error) for error in errors) and all(
+                    error.find(".//" + D + "need-privileges") is None
+                    for error in errors
+                )
+                for node in part.findall(D + "status"):
+                    parts = (node.text or "").split()
+                    if len(parts) >= 2:
+                        code = parts[1]
+                        codes.add("query" if code == "403" and query_failed else code)
             grants = [
                 {priv.tag for priv in group.findall(D + "privilege/*")}
                 for stat in propstats
