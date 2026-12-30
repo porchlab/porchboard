@@ -1,3 +1,5 @@
+import {sharing} from './sharing.js';
+
 const $ = s => document.querySelector(s);
 const status = $('#status');
 const dialog = $('dialog');
@@ -33,9 +35,15 @@ async function requestJSON(path, method, body, session, signal, order) {
     }
     throw error;
   }
+  if (response.status === 403 && session === sessionVersion &&
+      (path.startsWith('connection') || (method !== 'GET' && ['settings','members'].includes(path)))) {
+    foreground();
+    status.textContent = 'Access denied. Check your role and calendar permissions.';
+  }
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
+    if (value.role !== 'manager') hideManager();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
   }
@@ -99,6 +107,12 @@ function render() {
   }
 }
 
+const clearSharing = sharing(api, button, () => load(focus));
+function hideManager() {
+  $('#manage').hidden = true;
+  $('#manage').open = false;
+  clearSharing();
+}
 let expiryTimer, validUntil, expiresAt, zoneEdited = false, sessionVersion = 0, locked = false;
 $('#zone').elements.timezone.oninput = () => { zoneEdited = $('#zone').elements.timezone.value !== activeZone; };
 function renew(settings, requestedAt) {
@@ -150,7 +164,11 @@ async function load(date) {
     focus = date || today;
     const [start, count] = range();
     const [people, schedule] = await Promise.all([
-      api('members'), api('events?start='+start+'&end='+add(start, count))
+      api('members'), api('events?start='+start+'&end='+add(start, count)).catch(error => {
+        if (fictional || error.status === 401 || error.status === 403) throw error;
+        // A slow provider must not block local disconnect and deselection.
+        return {events:[], calendars:[], unavailable:true};
+      })
     ]);
     if (token !== generation) return;
     // Drain focus changes before rendering. Coalesce bursts and fail closed
@@ -177,16 +195,20 @@ async function load(date) {
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
+    if ($('#manage').hidden) hideManager();
     $('#role').textContent = settings.role || '';
     if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
     if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
-    $('#setup').textContent = settings.fictional ? '' : settings.role === 'manager'
-      ? 'No calendars shared yet. Open Household settings to choose the time zone and add members. Calendar connections are coming soon.'
+    $('#setup').textContent = schedule.unavailable ? 'Schedule unavailable. Retry or check sharing in Household settings.'
+      : schedule.attention ? 'A calendar needs attention. A manager can check sharing in Household settings.'
+      : settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
+      ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
       : 'No calendars shared yet. Ask a manager to set up your household.';
     $('#create').hidden = !settings.fictional;
     $('#create').disabled = false;
     $('main').hidden = false;
     status.textContent = '';
+    if (schedule.unavailable) status.append(button('Retry', () => load(focus)));
   } catch (error) {
     if (token !== generation) return;
     if (error.status === 422 && fictional) {
@@ -249,6 +271,7 @@ function clearCalendar(error) {
     $('main').hidden = true;
     displayed = focus = today = activeZone = undefined;
     $('#manage').open = false;
+    clearSharing();
     for (const f of document.forms) f.reset();
     for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
     $('#signin').hidden = error.status !== 401;
@@ -412,8 +435,19 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
     }
   };
 }
+let foregroundEpoch = 0;
+function foreground() {
+  foregroundEpoch++;
+  hideManager();
+  void checkSession();
+}
+
 async function checkSession() {
+  const epoch = foregroundEpoch;
   if (loading) {
+    // Verification will run after navigation. Do not leave discovery data
+    // or an unsubmitted password available while waiting for the provider.
+    hideManager();
     if (!$('main').hidden && !$('#account').hidden && Date.now() >= validUntil) return lockCalendar();
     verifyAfterLoad = true;
     return;
@@ -437,8 +471,9 @@ async function checkSession() {
     if (requestedAt >= validUntil) return lockCalendar();
     try {
       const [settings, people] = await Promise.all([api('settings'), api('members')]);
-      if (token !== generation || settings.order < lastVerified) return;
+      if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
+      if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
       if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
@@ -446,7 +481,7 @@ async function checkSession() {
 }
 window.addEventListener('pagehide', () => clearCalendar({}));
 window.addEventListener('pageshow', e => { if (e.persisted) load(); });
-window.addEventListener('focus', checkSession);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSession(); });
+window.addEventListener('focus', foreground);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) foreground(); });
 setInterval(checkSession, 30000);
 load();
