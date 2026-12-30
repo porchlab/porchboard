@@ -219,6 +219,10 @@ def send(client, calendar, draft, zone, location, previous, candidate):
         if not client.may_have_written:
             raise
         code = None  # Ambiguous delivery. Read back, never send a second mutation here.
+    if code == 507:
+        return {
+            "error": "iCloud has insufficient storage. Free space before retrying this draft."
+        }, 507
     if code == 429:
         return {"error": "iCloud is busy. Retry this draft later."}, 429
     if code == 403:
@@ -233,7 +237,9 @@ def send(client, calendar, draft, zone, location, previous, candidate):
     if deleting and code in (200, 204):
         forget(calendar.id, key)
         return {"ok": True}
-    if code not in (None, 200, 201, 204, 409, 412) and code < 500:
+    if not client.may_have_written or (
+        code not in (None, 200, 201, 204, 409, 412) and code < 500
+    ):
         raise caldav.Unavailable
     if code not in (409, 412):
         # Keep the opaque path for a manual retry. If the reply was lost,

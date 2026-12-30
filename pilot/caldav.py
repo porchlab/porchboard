@@ -340,7 +340,13 @@ class Client:
                 code, fields, data = exchange(
                     url, method, headers, body, min(remaining, 5)
                 )
-                if mutation and 400 <= code < 500 and code not in (408, 409, 412):
+                # DAV 507 (RFC 4918 §11.5) is an explicit storage rejection.
+                # Keep conflicts and uncertain gateway outcomes protected.
+                if mutation and (
+                    400 <= code < 500
+                    and code not in (409, 412)
+                    or code in (501, 505, 507)
+                ):
                     self.may_have_written = False
                 if code == 401:
                     raise Reconnect

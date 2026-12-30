@@ -746,7 +746,9 @@ def test_ambiguous_create_moved_before_retry(board, monkeypatch, partial):
     assert not any("/private/" in url for _, url in server.calls)
 
 
-@pytest.mark.parametrize("failure", ["throttle", "deadline", "precheck", "connect"])
+@pytest.mark.parametrize(
+    "failure", ["throttle", "storage", "incomplete", "deadline", "precheck", "connect"]
+)
 def test_not_sent_and_definitive_rejection_can_retry(board, monkeypatch, failure):
     from flask import abort, g
 
@@ -760,8 +762,11 @@ def test_not_sent_and_definitive_rejection_can_retry(board, monkeypatch, failure
             if method == "PUT":
                 if failure == "connect":
                     raise caldav.NotSent
-                assert failure == "throttle"
-                return 429, {}, b""
+                return (
+                    {"throttle": 429, "storage": 507, "incomplete": 408}[failure],
+                    {},
+                    b"",
+                )
             return server.exchange(url, method, *args)
 
         patch.setattr(caldav, "exchange", reject)
@@ -785,6 +790,7 @@ def test_not_sent_and_definitive_rejection_can_retry(board, monkeypatch, failure
             patch.setattr(sharing, "recheck", fail_check)
         assert client.post(EVENTS, json=data).status_code == {
             "throttle": 429,
+            "storage": 507,
             "precheck": 409,
         }.get(failure, 503)
     assert client.post(EVENTS, json=data).status_code == 201

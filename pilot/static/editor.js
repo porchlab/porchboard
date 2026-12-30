@@ -195,6 +195,8 @@ export function eventEditor(api, refresh, verify) {
         alert.textContent = 'Check the title and dates. End must follow start. Avoid times during a clock change.';
       } else if (error.status === 403) {
         alert.textContent = 'Editing is unavailable. Check calendar permissions or use Apple Calendar.';
+      } else if (error.status === 507) {
+        alert.textContent = 'iCloud has insufficient storage. Free space before retrying this draft.';
       } else if (error.status === 429) {
         alert.textContent = 'iCloud is busy. Retry this draft later.';
       } else if (error.status === 424) {
