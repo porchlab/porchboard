@@ -437,3 +437,26 @@ def test_cached_data_stays_hidden_during_verification(tmp_path, monkeypatch, pag
         expect(page.locator("#create")).to_be_hidden()
         page.keyboard.press("Escape")
         expect(page.locator("#view")).to_be_focused()
+
+
+def test_remote_reconnect_and_all_day_recovery(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, owner)
+        password = server.password
+        server.password = "revoked"
+        tick(page, 20)
+        page.locator("#reconnectSettings").focus()
+        server.password = password
+        tick(page, 20)
+        expect(page.locator("#refresh")).to_be_focused()
+        page.locator("#create").click()
+        all_day = page.locator("dialog [name=all_day]")
+        all_day.check()
+        page.route("**/api/events?*", lambda r: r.fulfill(status=503, json={}), times=1)
+        tick(page, 20)
+        expect(page.locator("dialog")).to_be_hidden()
+        tick(page, 5)
+        expect(all_day).to_be_checked()
+        all_day.uncheck()
+        expect(page.locator("dialog [name=end]")).to_have_value("2026-03-30T10:00")

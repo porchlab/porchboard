@@ -97,6 +97,7 @@ export function eventEditor(api, refresh, verify) {
     open(item && {...item,calendar:calendar.label},displayed,[choice],null,person);
     active.opener = saved.context.opener;
     active.submission = submission;
+    active.rounded = saved.context.rounded;
     active.failed = true;
     fields.source.disabled = true;
     fields.title.value = saved.title;

@@ -392,9 +392,11 @@ async function load(date, retryConflict = true, automatic = false) {
     if (!fictional) {
       planRefresh(schedule.unavailable || schedule.calendars?.some(c => c.stale));
       const reconnect = $('#reconnectSettings');
-      reconnect.hidden = !schedule.reconnect || settings.role !== 'manager';
-      if (reconnectFocus && document.activeElement === document.body && !reconnect.hidden) {
-        reconnect.focus({preventScroll:true});
+      const needsReconnect = schedule.reconnect && settings.role === 'manager';
+      if (!needsReconnect && document.activeElement === reconnect) $('#refresh').focus();
+      reconnect.hidden = !needsReconnect;
+      if (reconnectFocus && document.activeElement === document.body) {
+        (needsReconnect ? reconnect : $('#refresh')).focus();
       }
       reconnectFocus = false;
     }
