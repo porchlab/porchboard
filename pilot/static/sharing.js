@@ -79,12 +79,14 @@ export function sharing(api, button, changed) {
 
   async function run(path='', method='GET', data) {
     const token = ++sequence;
+    if (method === 'DELETE' && !path) login.reset();
     panel.inert = true;
     notice.textContent = 'Checking connection…';
     try {
       if (data) data.revision = snapshot?.revision;
       const result = await api('connection'+path, method, data);
       if (token !== sequence) return;
+      if (method === 'DELETE' && !path) login.reset();
       render(result);
       if (method !== 'GET') await changed();
     } catch (error) {

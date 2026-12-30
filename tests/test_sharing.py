@@ -324,3 +324,11 @@ def test_duplicate_saved_names_during_outage(tmp_path, monkeypatch, page):
                     "button", name="Stop sharing Home · " + item["id"][:10]
                 )
             ).to_be_visible()
+        page.locator("#appleId").fill(ACCOUNT)
+        page.locator("#appPassword").fill(PASSWORD)
+        page.once("dialog", lambda confirm: confirm.accept())
+        page.locator("#disconnect").click()
+        expect(page.locator("#providerStatus")).to_contain_text("No account connected")
+        expect(page.locator("#appleId")).to_have_value("")
+        expect(page.locator("#appPassword")).to_have_value("")
+        expect(page.locator("#choices")).to_be_empty()
