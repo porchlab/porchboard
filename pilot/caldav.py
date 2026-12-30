@@ -152,7 +152,7 @@ def missing_read_paths(root, base):
                     yield ""  # Named but invalid, distinct from an unnamed denial.
 
 
-def access_denied(row, parts, base):
+def access_denied(row, parts, base, *, report=False):
     # A property inherits diagnostics on the enclosing response, never
     # explanations attached to a different property.
     for part in parts:
@@ -171,7 +171,7 @@ def access_denied(row, parts, base):
             "403" in codes
             and condition != "query"
             and not any(
-                bool(path)
+                (bool(path) if report else path is not None)
                 for error in errors
                 for path in missing_read_paths(error, base)
             )
@@ -189,7 +189,8 @@ def multistatus(data, discovery=None, *, report_url=None, lookup=None):
         raise Unavailable
     rows = root.findall(D + "response")
     if lookup:
-        url, tag = lookup
+        url, tag, client = lookup
+        client.note_paths(root, url)
         for row in rows:
             parts = [
                 row,
@@ -199,9 +200,11 @@ def multistatus(data, discovery=None, *, report_url=None, lookup=None):
                     if p.find(D + "prop/" + tag) is not None
                 ),
             ]
-            if access_denied(row, parts, url) or any(
-                True for _ in missing_read_paths(row, url)
-            ):
+            removed = any(
+                (node.text or "").split()[1:2] in (["404"], ["410"])
+                for node in row.findall(D + "status")
+            )
+            if access_denied(row, parts, url) or removed:
                 raise Reconnect
     if report_url:
         collection = urlsplit(report_url).path.rstrip("/") + "/"
@@ -221,7 +224,7 @@ def multistatus(data, discovery=None, *, report_url=None, lookup=None):
                     if p.find(D + "prop/" + C + "calendar-data") is not None
                 ),
             ]
-            blocked = access_denied(row, relevant, report_url)
+            blocked = access_denied(row, relevant, report_url, report=True)
             for href in row.findall(D + "href"):
                 try:
                     path = (
@@ -283,6 +286,7 @@ class Client:
         self._credentials = (account, password)
         self.incomplete = set()
         self.denied = set()
+        self.denied_paths = set()
         self.partial = False
         self.deadline = time.monotonic() + 11
 
@@ -308,6 +312,22 @@ class Client:
             raise Unavailable from None
         raise Unavailable
 
+    def note_paths(self, root, url):
+        for path in missing_read_paths(root, url):
+            if path is None or path == urlsplit(url).path.rstrip("/") + "/":
+                raise Reconnect
+            if path:
+                self.denied_paths.add(path)
+            else:
+                self.partial = True
+
+    def apply_paths(self, account):
+        for path in self.denied_paths:
+            self.denied.add(digest(account + "\n" + path))
+            self.denied.add(
+                digest(account + "\n" + path.rstrip("/").rpartition("/")[0] + "/")
+            )
+
     def propfind(self, url, properties_xml, depth=0, lookup=None):
         body = f'<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>{properties_xml}</d:prop></d:propfind>'.encode()
         actual, code, headers, data = self.request(
@@ -316,7 +336,7 @@ class Client:
             body,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
-        if code == 403 and depth:
+        if code == 403:
             try:
                 error = ElementTree.fromstring(data, forbid_dtd=True)
             except (ParseError, DefusedXmlException, LookupError, ValueError):
@@ -327,6 +347,9 @@ class Client:
                 and (targets := list(missing_read_paths(error, actual)))
                 and None not in targets
             ):
+                if not depth:
+                    self.note_paths(error, actual)
+                    raise Unavailable
                 # Process a scoped HTTP failure like a partial home listing.
                 self.partial = True
                 return actual, [error]
@@ -337,7 +360,9 @@ class Client:
         if code != 207:
             raise Unavailable
         rows = multistatus(
-            data, self if depth else None, lookup=(actual, lookup) if lookup else None
+            data,
+            self if depth else None,
+            lookup=(actual, lookup, self) if lookup else None,
         )
         if "content-range" in headers:
             if not depth:
@@ -371,6 +396,9 @@ class Client:
         if not path:
             raise Unavailable
         account = digest(path)
+        self.apply_paths(account)
+        if urlsplit(home).path.rstrip("/") + "/" in self.denied_paths:
+            raise Reconnect
         actual, rows = self.propfind(
             home,
             "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/><c:supported-calendar-component-set/>",

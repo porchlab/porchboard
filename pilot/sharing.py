@@ -112,7 +112,20 @@ def reconcile_ids(client, identity, found, row):
 
 def discover(row):
     client = client_for(row)
-    _, collections = reconcile_ids(client, *client.discover(), row)
+    try:
+        result = client.discover()
+    except caldav.Reconnect:
+        raise
+    except caldav.Unavailable:
+        if not client.denied_paths:
+            raise
+        # Even an interrupted lookup can carry a named revocation.
+        client.partial = True
+        client.raw_paths = {}
+        identity = row["canonical"] or row["account"]
+        client.apply_paths(identity)
+        result = identity, {}
+    _, collections = reconcile_ids(client, *result, row)
     return client, collections
 
 

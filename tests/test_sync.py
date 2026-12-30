@@ -1187,3 +1187,50 @@ def test_early_lookup_and_malformed_report_denials(tmp_path, monkeypatch, stage)
     result = client.get(SCHEDULE).json
     assert len(result["events"]) == (2 if stage == "event" else 0)
     assert result["attention"]
+
+
+@pytest.mark.parametrize("stage", ["principal", "home", "http", "invalid"])
+def test_early_scoped_denial_and_removal(tmp_path, monkeypatch, stage):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        path = "/home/bad name/" if stage == "invalid" else "/home/green/"
+        error = f'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>{path}</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>'
+        if stage == "invalid" and url.endswith("/home/"):
+            return multi(
+                "<d:response><d:href>/home/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status>"
+                + error
+                + "</d:response>"
+            )
+        if (
+            url.endswith("/principal/" if stage == "home" else "/root/")
+            and stage != "invalid"
+        ):
+            if remove:
+                return multi(
+                    f"<d:response><d:href>{url}</d:href><d:status>HTTP/1.1 410 Gone</d:status></d:response>"
+                )
+            if stage == "http":
+                return 403, {}, error.encode()
+            code, headers, data = server.exchange(url, method, *args)
+            return (
+                code,
+                headers,
+                data.replace(b"</d:response>", error.encode() + b"</d:response>"),
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    remove = False
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == (4 if stage == "invalid" else 2)
+    if stage != "invalid":
+        assert all(e["calendar"] == "School" for e in result["events"])
+        remove = True
+        assert client.get(SCHEDULE).json["reconnect"]
