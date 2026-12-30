@@ -357,11 +357,13 @@ def occurrences(master, overrides, lower, stop):
                 original = e["RECURRENCE-ID"].dt
                 if isinstance(slot, datetime) and slot.tzinfo:
                     zone = master.start.tzinfo
+                    shifted = e.start.astimezone(zone)
                     local = slot.astimezone(zone)
                     original = original.astimezone(zone)
                 else:
                     local = slot
-                begin = e.start + (local - original)
+                    shifted = e.start
+                begin = shifted + (local - original)
             yield slot, begin, template
     for e in overrides.values():
         yield e["RECURRENCE-ID"].dt, e.start, e

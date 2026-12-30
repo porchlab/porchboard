@@ -554,3 +554,7 @@ END:VCALENDAR
     (row,) = read(raw).between(date(2026, 3, 8), date(2026, 3, 9))
     assert row["start"] == "2026-03-08T10:00:00"
     assert row["end"] == "2026-03-08T11:00:00"
+    utc = raw.replace(
+        b"DTSTART;TZID=America/New_York:20260301T100000", b"DTSTART:20260301T150000Z"
+    ).replace(b"DTEND;TZID=America/New_York:20260301T110000", b"DTEND:20260301T160000Z")
+    assert read(utc).between(date(2026, 3, 8), date(2026, 3, 9)) == [row]
