@@ -372,18 +372,19 @@ class Client:
                     raise Reconnect
                 else:
                     deny_path(path)
-            denied = (
+            removed = any(
+                (node.text or "").split()[1:2] in (["404"], ["410"])
+                for node in row.findall(D + "status")
+            )
+            read_denied = (
                 missing_read
                 or bool(codes & {"401", "403"})
-                or any(
-                    (node.text or "").split()[1:2] in (["404"], ["410"])
-                    for node in row.findall(D + "status")
-                )
                 or any(
                     not rights.intersection({D + "read", D + "all"})
                     for rights in grants
                 )
             )
+            denied = removed or read_denied
             links = row.findall(D + "href")
             if (
                 "507" in codes
@@ -406,7 +407,10 @@ class Client:
                 if denied:
                     if is_home:
                         raise Reconnect
-                    deny_path(urlsplit(url).path)
+                    if read_denied:
+                        deny_path(urlsplit(url).path)
+                    else:
+                        self.denied.add(key)
                 elif len(links) > 1 or codes - {"200"}:
                     self.incomplete.add(key)
                     if is_home:
