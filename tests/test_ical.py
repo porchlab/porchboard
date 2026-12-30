@@ -205,3 +205,33 @@ DTSTART;TZID=America/New_York:20260308T090000
         )
         (row,) = read(base + override).between(date(2026, 3, 15), date(2026, 3, 16))
         assert row["end"] == "2026-03-15T11:00:00"
+
+
+def test_explicit_periods():
+    base = fixture("weekly").split(b"EXDATE")[0]
+    for period, day, expected in [
+        (b":20260302T140000Z/20260306T170000Z", 5, "2026-03-06T12:00:00"),
+        (b";TZID=America/New_York:20260308T003000/PT3H", 8, "2026-03-08T04:30:00"),
+    ]:
+        raw = base + b"RDATE;VALUE=PERIOD" + period + b"\nEND:VEVENT\nEND:VCALENDAR\n"
+        rows = read(raw).between(date(2026, 3, day), date(2026, 3, day + 1))
+        assert expected in [row["end"] for row in rows]
+
+
+def test_whitespace_on_time_edit():
+    from pilot import create_app
+
+    app = create_app(fictional=True)
+    resources = app.extensions["fixture_resources"]
+    resources["mill"] = fixture("alarm").replace(b"Mill visit", b"  Mill visit  ")
+    client = app.test_client()
+    item = next(
+        e
+        for e in client.get("/api/events?start=2026-03-03&end=2026-03-05").json[
+            "events"
+        ]
+        if e["resource"] == "mill"
+    )
+    item["start"] = "2026-03-03T22:00"
+    assert client.put("/api/events", json=item).status_code == 200
+    assert b"SUMMARY:  Mill visit  \r\n" in resources["mill"]

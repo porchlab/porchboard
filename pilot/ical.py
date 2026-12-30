@@ -121,10 +121,18 @@ def bounded(calendar, stop):
                 raise ValueError("Recurrence outside supported limits")
 
 
+def nominal_days(value):
+    match = re.match(rb"^\+?P(?:(\d+)([DW]))?", value.upper())
+    if not match:
+        raise ValueError("Unsupported event duration")
+    return timedelta(days=int(match[1] or 0) * (7 if match[2] == b"W" else 1))
+
+
 def duration_parts(raw, events):
     # Parsing DURATION as timedelta loses the distinction between P1D and PT24H.
     # Count the nominal days from the original property, including overrides.
     nominal = {}
+    periods = {}
     components = []
     index = -1
     for line in re.sub(rb"\r?\n[ \t]", b"", raw).splitlines():
@@ -137,12 +145,37 @@ def duration_parts(raw, events):
         elif name == b"END" and components:
             components.pop()
         elif name == b"DURATION" and components and components[-1] == b"VEVENT":
-            match = re.match(rb"^\+?P(?:(\d+)([DW]))?", value.upper())
-            if not match:
-                raise ValueError("Unsupported event duration")
-            days = int(match[1] or 0) * (7 if match[2] == b"W" else 1)
-            nominal[id(events[index])] = timedelta(days=days)
-    return nominal
+            nominal[id(events[index])] = nominal_days(value)
+        elif name == b"RDATE" and components and components[-1] == b"VEVENT":
+            for entry in value.split(b","):
+                if b"/" in entry:
+                    periods.setdefault(id(events[index]), []).append(
+                        entry.split(b"/")[-1]
+                    )
+    return nominal, periods
+
+
+def period_ends(master, raw_periods):
+    dates = master.get("RDATE", [])
+    pairs = [
+        item.dt
+        for group in (dates if isinstance(dates, list) else [dates])
+        for item in group.dts
+        if isinstance(item.dt, tuple)
+    ]
+    ends = {}
+    for (begin, span), text in zip(pairs, raw_periods, strict=True):
+        if isinstance(span, timedelta):
+            days = nominal_days(text)
+            end = begin + days
+            if begin.tzinfo:
+                end = (end.astimezone(UTC) + (span - days)).astimezone(begin.tzinfo)
+            else:
+                end += span - days
+        else:
+            end = span
+        ends[begin] = end
+    return ends
 
 
 class Resource:
@@ -169,11 +202,12 @@ class Resource:
                 and str(event.get("STATUS", "")).upper() == "CANCELLED"
             ):
                 event.add("DTSTART", event["RECURRENCE-ID"].dt)
-        self.nominal = duration_parts(self.raw, events)
+        self.nominal, raw_periods = duration_parts(self.raw, events)
         roots = [e for e in events if "RECURRENCE-ID" not in e]
         if len(roots) > 1:
             raise ValueError("Ambiguous series")
         self.master = roots[0] if roots else events[0]
+        self.periods = period_ends(self.master, raw_periods.get(id(self.master), []))
         self.uid = str(self.master["UID"])
         self.series = len(events) > 1 or any(
             k in self.master for k in ("RRULE", "RDATE", "RECURRENCE-ID")
@@ -214,19 +248,13 @@ class Resource:
             == "THISANDFUTURE"
         )
         master = self.master
-        dates = master.get("RDATE", [])
-        periods = {
-            item.dt[0]
-            for group in (dates if isinstance(dates, list) else [dates])
-            for item in group.dts
-            if isinstance(item.dt, tuple)
-        }
-        # Include starts whose elapsed duration extends past the nominal local end.
-        lower = (
-            start - timedelta(days=1)
-            if (self.series or self.nominal) and first > date.min
-            else start
-        )
+        # Search back to the start of any long period still active at the boundary.
+        lower = start - timedelta(days=1) if first > date.min else start
+        for begin, finish in self.periods.items():
+            if wall(finish, self.zone) > start.replace(tzinfo=None):
+                lower = min(lower, wall(begin, self.zone).replace(tzinfo=self.zone))
+        if start.year - lower.year > 120:
+            raise ValueError("Period outside supported limits")
         for e in recurring_ical_events.of(self.calendar).between(lower, end):
             if str(e.get("STATUS", "")).upper() == "CANCELLED":
                 continue
@@ -239,11 +267,12 @@ class Resource:
                         break
                     template = override
                 template = overrides.get(original.dt, template)
-            if (
+            if e.start in self.periods and template is master:
+                finish = self.periods[e.start]
+            elif (
                 id(template) in self.nominal
                 and isinstance(e.start, datetime)
                 and e.start.tzinfo
-                and e.start not in periods
             ):
                 nominal = self.nominal[id(template)]
                 elapsed = template.decoded("DURATION") - nominal
@@ -254,7 +283,6 @@ class Resource:
                 "DTEND" in template
                 and isinstance(template.start, datetime)
                 and template.start.tzinfo
-                and e.start not in periods
                 and isinstance(e.start, datetime)
                 and e.start.tzinfo
             ):

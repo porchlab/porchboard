@@ -99,13 +99,14 @@ def install_fixture(app):
     def save():
         data = household.payload()
         try:
-            title = data["title"].strip()
+            title = data["title"]
             parser = (
                 date.fromisoformat if data.get("all_day") else datetime.fromisoformat
             )
             start, end = [parser(data[k]) for k in ("start", "end")]
             if (
-                not 0 < len(title) <= 180
+                not title.strip()
+                or len(title) > 180
                 or end <= start
                 or any(
                     isinstance(t, datetime) and (t.tzinfo or t.second or t.microsecond)
