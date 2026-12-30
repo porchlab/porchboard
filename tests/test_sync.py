@@ -668,5 +668,5 @@ def test_missing_report_property_is_not_collection_removal(tmp_path, monkeypatch
         )
         result = client.get(SCHEDULE).json
         assert len(result["events"]) == 4 and result["calendars"][0]["stale"]
-    body = "<d:response><d:href>/home/green/</d:href><d:status>HTTP/1.1 410 Gone</d:status></d:response>"
+    body = "<d:response><d:href>/home/green/</d:href><d:status>HTTP/1.1 500 Error</d:status><d:status>HTTP/1.1 410 Gone</d:status></d:response>"
     assert len(client.get(SCHEDULE).json["events"]) == 2

@@ -188,9 +188,10 @@ def multistatus(data, discovery=None, *, report_url=None):
                     continue
                 if path.startswith(collection) and blocked:
                     raise ReadDenied
-                if path == collection and row.findtext(D + "status", "").split()[
-                    1:2
-                ] in (["404"], ["410"]):
+                if path == collection and any(
+                    (node.text or "").split()[1:2] in (["404"], ["410"])
+                    for node in row.findall(D + "status")
+                ):
                     raise ReadDenied
     incomplete = (
         bool((root.text or "").strip())
