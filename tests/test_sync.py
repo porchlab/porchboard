@@ -334,3 +334,30 @@ def test_filter_error_and_broken_sibling(tmp_path, monkeypatch):
         assert all(c["stale"] for c in result["calendars"])
         if phase == "mixed":
             assert all(e["calendar"] == "School" for e in result["events"])
+
+
+def test_multi_href_duplicates_and_home_limit(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    home = response("/home/", "<d:resourcetype><d:collection/></d:resourcetype>")
+    one = response("/home/blue/", "<d:resourcetype><c:calendar/></d:resourcetype>")
+    limit = "<d:response><d:href>/home/</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status><d:error><d:number-of-matches-within-limits/></d:error></d:response>"
+    duplicate = response(
+        "/home/green/",
+        "<d:resourcetype><c:calendar/></d:resourcetype><d:current-user-privilege-set/><d:displayname/><d:displayname/>",
+    )
+    denied = "<d:response><d:href>/home/green/</d:href><d:href>/home/blue/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>"
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            return multi(body)
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for body, count in [(home + one + limit, 4), (duplicate + one, 2), (denied, 0)]:
+        assert len(client.get(SCHEDULE).json["events"]) == count

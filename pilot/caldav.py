@@ -230,75 +230,88 @@ class Client:
         found = {}
         home_ok = False
         for row in rows:
-            try:
-                if len(row.findall(D + "href")) != 1:
-                    raise Unavailable
-                url = target(actual, row.findtext(D + "href")).rstrip("/") + "/"
-            except Unavailable:
-                self.partial = True
-                continue
-            key = digest(account + "\n" + urlsplit(url).path)
-            # Optional properties commonly have a separate 404 propstat.
-            # Only the row or its resource type establishes removal.
+            # Process resource statuses and read denials before optional
+            # metadata. An RFC 4918 status can cover several hrefs.
+            propstats = row.findall(D + "propstat")
             relevant = [
                 row,
                 *(
                     p
-                    for p in row.findall(D + "propstat")
+                    for p in propstats
                     if p.find(D + "prop/" + D + "resourcetype") is not None
                 ),
             ]
             codes = {
                 parts[1]
                 for p in relevant
-                if len(parts := p.findtext(D + "status", "").split()) >= 2
+                for node in p.findall(D + "status")
+                if len(parts := (node.text or "").split()) >= 2
             }
-            if codes & {"403", "404", "410"}:
-                self.denied.add(key)
-                found.pop(key, None)
-                if url.rstrip("/") == actual.rstrip("/"):
-                    raise Reconnect
+            grants = [
+                {priv.tag for priv in group.findall(D + "privilege/*")}
+                for stat in propstats
+                if success(stat)
+                for group in stat.findall(
+                    D + "prop/" + D + "current-user-privilege-set"
+                )
+            ]
+            denied = bool(codes & {"401", "403", "404", "410"}) or any(
+                not rights.intersection({D + "read", D + "all"}) for rights in grants
+            )
+            links = row.findall(D + "href")
+            if (
+                "507" in codes
+                or row.find(".//" + D + "number-of-matches-within-limits") is not None
+            ):
+                self.partial = True
+            if not links:
+                self.partial = True
                 continue
-            if key in self.denied:
+            for link in links:
+                try:
+                    url = target(actual, link.text).rstrip("/") + "/"
+                except Unavailable:
+                    self.partial = True
+                    continue
+                key = digest(account + "\n" + urlsplit(url).path)
+                is_home = urlsplit(url).path.rstrip("/") == urlsplit(
+                    actual
+                ).path.rstrip("/")
+                if denied:
+                    if is_home:
+                        raise Reconnect
+                    self.denied.add(key)
+                elif len(links) > 1 or codes - {"200"}:
+                    self.incomplete.add(key)
+                    if is_home:
+                        self.partial = True
+            if denied or len(links) != 1 or codes - {"200"}:
                 continue
             try:
+                url = target(actual, links[0].text).rstrip("/") + "/"
                 props = properties(row)
             except Unavailable:
-                self.incomplete.add(key)
+                self.partial = True
                 continue
             kind = props.get(D + "resourcetype")
-            permissions = props.get(D + "current-user-privilege-set")
-            grants = (
-                set()
-                if permissions is None
-                else {
-                    p.tag for item in permissions.findall(D + "privilege") for p in item
-                }
-            )
-            readable = (
-                permissions is None or D + "read" in grants or D + "all" in grants
-            )
-            writable = readable and (
-                bool(grants & {D + "all", D + "write"})
-                or {D + "write-content", D + "bind", D + "unbind"} <= grants
-            )
-            if kind is None or codes - {"200"}:
-                if not readable:
-                    self.denied.add(key)
-                    found.pop(key, None)
-                    continue
+            if kind is None:
                 self.incomplete.add(key)
-                if url.rstrip("/") == actual.rstrip("/"):
+                if is_home:
                     self.partial = True
                 continue
-            if (
-                url.rstrip("/") == actual.rstrip("/")
-                and kind.find(D + "collection") is not None
-            ):
-                home_ok = True
+            if is_home:
+                home_ok = kind.find(D + "collection") is not None
+                if not home_ok:
+                    self.partial = True
+                continue
             if kind.find(C + "calendar") is None:
                 self.denied.add(key)
                 continue
+            rights = grants[0] if grants else set()
+            writable = (
+                bool(rights & {D + "all", D + "write"})
+                or {D + "write-content", D + "bind", D + "unbind"} <= rights
+            )
             components = props.get(C + "supported-calendar-component-set")
             if components is not None and not any(
                 c.get("name", "").upper() == "VEVENT"
@@ -307,8 +320,6 @@ class Client:
                 self.denied.add(key)
                 continue
             if key in found:
-                if not readable or not found[key].readable:
-                    self.denied.add(key)
                 self.incomplete.add(key)
                 continue
             label = props.get(D + "displayname")
@@ -317,7 +328,7 @@ class Client:
                 secret.casefold() in title.casefold() for secret in self._credentials
             ):
                 title = "Calendar " + key[:6]
-            found[key] = Collection(key, url, title[:180], readable, writable)
+            found[key] = Collection(key, url, title[:180], True, writable)
         self.partial |= not home_ok
         for key in self.incomplete | self.denied:
             found.pop(key, None)
