@@ -30,6 +30,7 @@ MIGRATIONS = [
     """
     ALTER TABLE shared ADD COLUMN member INTEGER REFERENCES members;
     ALTER TABLE shared ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shared ADD COLUMN last_success TEXT;
     ALTER TABLE provider ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE coverage(source TEXT REFERENCES shared ON DELETE CASCADE, day TEXT,
       checked TEXT NOT NULL, PRIMARY KEY(source,day));

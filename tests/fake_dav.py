@@ -47,6 +47,7 @@ class Server:
         self.files = {key: {} for key in self.access}
         self.failures = {}
         self.queries = []
+        self.incomplete = set()
 
     def object(self, method, path, headers, body):
         assert method == "REPORT"
@@ -93,6 +94,11 @@ class Server:
         assert path == "/home/" and headers["Depth"] == "1"
         rows = response(path, "<d:resourcetype><d:collection/></d:resourcetype>")
         for key, mode in self.access.items():
+            if key in self.incomplete:
+                rows += response(path + key + "/", "<d:resourcetype/>").replace(
+                    "200 OK", "503 Unavailable"
+                )
+                continue
             component = "VTODO" if key == "tasks" else "VEVENT"
             props = f'<d:resourcetype><c:calendar/></d:resourcetype><d:displayname>{escape(self.names[key])}</d:displayname><c:supported-calendar-component-set><c:comp name="{component}"/></c:supported-calendar-component-set>'
             if mode != "unknown":

@@ -158,3 +158,64 @@ def test_refresh_views(tmp_path, monkeypatch, page):
         page.locator("#members").get_by_text("Everyone").click()
         expect(entries).to_have_count(1)
         expect(entries.first).to_contain_text("Walk")
+
+
+def test_partial_discovery_latest_success_and_single_denial(tmp_path, monkeypatch):
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    month = client.get(SCHEDULE).json
+    week = client.get(SCHEDULE.replace("03-01", "03-25")).json
+    server.incomplete.add("green")
+    server.files["blue"]["one.ics"] = entry("one", "Updated", v=2)
+    stale = client.get(SCHEDULE).json
+    assert len(stale["events"]) == 4 and "Updated" in str(stale["events"])
+    unseen = client.get(SCHEDULE.replace("2026", "2027")).json
+
+    def outdoor(data):
+        return next(c for c in data["calendars"] if c["label"] == "Outdoors")
+
+    assert outdoor(stale)["stale"] and not outdoor(unseen)["complete"]
+    assert (
+        outdoor(unseen)["last_success"]
+        == outdoor(stale)["last_success"]
+        == outdoor(week)["last_success"]
+        > outdoor(month)["last_success"]
+    )
+    server.incomplete.clear()
+    server.failures["green"] = 401
+    result = client.get(SCHEDULE).json
+    assert result["reconnect"] and len(result["events"]) == 2
+    assert all(e["calendar"] == "School" for e in result["events"])
+
+
+def test_live_deselect_includes_open_details(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator(".event").filter(has_text="Move").click()
+        state = manager.get(ENDPOINT).json
+        key = next(s["id"] for s in state["shared"] if s["label"] == "Outdoors")
+        manager.delete(ENDPOINT + "/" + key, json={"revision": state["revision"]})
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("dialog")).not_to_be_visible()
+        expect(page.locator("#details")).to_be_empty()
+        expect(page.locator(".event")).to_have_count(2)
+        expect(page.locator("#upcoming")).not_to_contain_text("Move")
+
+        def conflict(route):
+            manager.delete(
+                ENDPOINT, json={"revision": manager.get(ENDPOINT).json["revision"]}
+            )
+            route.fulfill(status=409, json={"error": "Conflict"})
+
+        page.route("**/api/events?*", conflict, times=1)
+        page.locator("#refresh").click()
+        expect(page.locator("#setup")).to_contain_text("No calendars shared")
+        expect(page.locator(".event")).to_have_count(0)

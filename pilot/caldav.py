@@ -116,6 +116,8 @@ class Collection:
 class Client:
     def __init__(self, account, password):
         self._credentials = (account, password)
+        self.incomplete = set()
+        self.partial = False
         self.deadline = time.monotonic() + 11
 
     def request(self, method, url, body=b"", headers=None):
@@ -148,6 +150,8 @@ class Client:
             body,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
+        if code in (403, 410):
+            raise Reconnect
         if code != 207:
             raise Unavailable
         return actual, multistatus(data)
@@ -183,7 +187,21 @@ class Client:
         for row in rows:
             props = properties(row)
             kind = props.get(D + "resourcetype")
-            if kind is None or kind.find(C + "calendar") is None:
+            url = target(actual, row.findtext(D + "href")).rstrip("/") + "/"
+            key = digest(account + "\n" + urlsplit(url).path)
+            if kind is None:
+                statuses = [
+                    p.findtext(D + "status", "").split()[1:2]
+                    for p in [row, *row.findall(D + "propstat")]
+                ]
+                if not any(
+                    code in (["403"], ["404"], ["410"]) for code in statuses if code
+                ):
+                    self.incomplete.add(key)
+                    if url.rstrip("/") == actual.rstrip("/"):
+                        self.partial = True
+                continue
+            if kind.find(C + "calendar") is None:
                 continue
             components = props.get(C + "supported-calendar-component-set")
             if components is not None and not any(
@@ -191,8 +209,6 @@ class Client:
                 for c in components.findall(C + "comp")
             ):
                 continue
-            url = target(actual, row.findtext(D + "href")).rstrip("/") + "/"
-            key = digest(account + "\n" + urlsplit(url).path)
             if key in found:
                 raise Unavailable
             permissions = props.get(D + "current-user-privilege-set")

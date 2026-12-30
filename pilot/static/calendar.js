@@ -44,6 +44,7 @@ async function requestJSON(path, method, body, session, signal, order) {
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
+    if (displayed && value.revision !== displayed.revision && order >= lastVerified) invalidateSchedule();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
   }
@@ -166,7 +167,16 @@ function renew(settings, requestedAt) {
 }
 
 let loading = false, verifyAfterLoad = false, displayed;
-async function load(date) {
+function invalidateSchedule() {
+  events = [];
+  calendarState = null;
+  for (const id of ['#details','#empty','#sync','#upcoming','#days']) $(id).replaceChildren();
+  dialog.close();
+  form.reset();
+  editing = null;
+}
+
+async function load(date, retryConflict = true) {
   loading = true;
   $('#days').inert = true;
   if (locked) {
@@ -202,11 +212,16 @@ async function load(date) {
     const [people, schedule] = await Promise.all([
       api('members'), api('events?start='+start+'&end='+add(start, count)+(fictional ? '' : '&today='+today)).catch(error => {
         if (fictional || error.status === 401 || error.status === 403) throw error;
+        if (error.status === 409) return {conflict:true,unavailable:true,calendars:[],events:[]};
         // A slow provider must not block local disconnect and deselection.
         return {events:[], calendars:[], unavailable:true};
       })
     ]);
     if (token !== generation) return;
+    if (schedule.conflict) {
+      invalidateSchedule();
+      if (retryConflict) return load(date,false);
+    }
     // Drain focus changes before rendering. Coalesce bursts and fail closed
     // if foreground verification cannot settle within the request budget.
     const verificationDeadline = Date.now() + 30000;
@@ -216,7 +231,7 @@ async function load(date) {
       const started = Date.now();
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
-      if (current.timezone !== settings.timezone || current.role !== settings.role) {
+      if (current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision) {
         return load(date);
       }
     }
@@ -526,7 +541,7 @@ async function checkSession() {
       if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
       if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
-      if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
+      if (settings.revision !== displayed?.revision || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
   }

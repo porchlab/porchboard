@@ -137,11 +137,18 @@ def refresh(row, selected, windows, zone):
             if key in found and found[key].readable
         }
         results = {
-            key: jobs[key].result() if key in jobs else ("denied", {})
+            key: jobs[key].result()
+            if key in jobs
+            else (
+                (
+                    "stale"
+                    if key in client.incomplete or (client.partial and key not in found)
+                    else "denied"
+                ),
+                {},
+            )
             for key in selected
         }
-    if any(state == "reconnect" for state, _ in results.values()):
-        return {}, dict.fromkeys(selected, ("reconnect", {}))
     return found, results
 
 
@@ -207,8 +214,11 @@ def replace(source, days, objects, now):
 
 def snapshot(source, days, share, calendar, state):
     marks = ",".join("?" for _ in days)
-    stamp, count = g.db.execute(
-        f"SELECT MIN(checked),COUNT(*) FROM coverage WHERE source=? AND day IN ({marks})",
+    stamp = g.db.execute(
+        "SELECT last_success FROM shared WHERE id=?", (source,)
+    ).fetchone()[0]
+    (count,) = g.db.execute(
+        f"SELECT COUNT(*) FROM coverage WHERE source=? AND day IN ({marks})",
         (source, *days),
     ).fetchone()
     editable = state == "ok" and sharing.allowed(share, calendar)
@@ -282,6 +292,7 @@ def schedule():
                 continue
             if state == "ok":
                 replace(key, days, objects, now)
+                db.execute("UPDATE shared SET last_success=? WHERE id=?", (now, key))
             info, items = snapshot(key, days, share, found.get(key), state)
             calendars.append(info)
             events.extend(items)
