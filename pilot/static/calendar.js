@@ -103,9 +103,9 @@ function who(item) {
   return members.filter(person => item.member_ids.includes(person.id)).map(p => p.name).join(', ') || 'Everyone';
 }
 
-function render() {
+function render(previousFocus) {
   // Preserve focus by event identity and date, independent of sorting.
-  const focused = document.activeElement?.dataset.calendarFocus;
+  const focused = document.activeElement === document.body ? previousFocus : document.activeElement?.dataset.calendarFocus;
   const scroll = $('#upcoming').scrollLeft;
   const [start, count] = range();
   const days = $('#days');
@@ -317,10 +317,12 @@ async function load(date, retryConflict = true, automatic = false) {
       invalidateSchedule();
       if (retryConflict) return load(date,false,automatic);
     }
+    let hiddenFocus;
     if (schedule.unavailable && calendarState?.calendars?.length) {
       // The server may have committed a revocation before the response
       // was lost. Revalidate before reusing any browser-held data.
       verifyAfterLoad = true;
+      hiddenFocus = document.activeElement?.closest('#days,#dashboard') && document.activeElement.dataset.calendarFocus;
       $('#days').hidden = $('#dashboard').hidden = $('#sync').hidden = true;
     }
     // Drain focus changes before rendering. Coalesce bursts and fail closed
@@ -355,7 +357,7 @@ async function load(date, retryConflict = true, automatic = false) {
     if (!members.some(p => p.id === filter)) filter = null;
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
-    render();
+    render(hiddenFocus);
     displayed = {focus, session:settings.session, expiresAt, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
     editor.resume(schedule, displayed, members);
     $('#signin').hidden = true;
@@ -379,7 +381,9 @@ async function load(date, retryConflict = true, automatic = false) {
     }
     $('#recovery').hidden = true;
     status.textContent = '';
-    if (schedule.unavailable) status.append(button('Retry', () => load(focus)));
+    const retry = $('#retrySchedule');
+    if (!schedule.unavailable && document.activeElement === retry) $('#refresh').focus();
+    retry.hidden = !schedule.unavailable;
     wake = undefined;
     if (!fictional) {
       planRefresh(schedule.unavailable || schedule.calendars?.some(c => c.stale));
@@ -433,7 +437,8 @@ function lockCalendar(unavailable = false) {
   locked = true;
   if (wake) planRefresh(true);
   if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
-  status.textContent = (!navigator.onLine ? 'Offline. ' : '') + (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
+  $('#lockedOffline').hidden = navigator.onLine;
+  status.textContent = (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
   $('#verifySession').removeAttribute('aria-disabled');
   $('#recovery').hidden = false;
 }
@@ -502,7 +507,7 @@ $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
 $('#verifySession').onclick = () => { if (!loading && locked) void load(wake?.focus); };
 $('#exitSession').onclick = () => $('#signout').click();
-$('#refresh').onclick = () => load(focus);
+$('#retrySchedule').onclick = $('#refresh').onclick = () => load(focus);
 $('#reconnectSettings').onclick = () => {
   if ($('#manage').hidden) return;
   $('#manage').open = true;
@@ -686,8 +691,14 @@ window.addEventListener('pagehide', e => {
 });
 window.addEventListener('pageshow', e => { if (e.persisted) load(wake?.focus,true,true); });
 window.addEventListener('focus', foreground);
-window.addEventListener('online', foreground);
-window.addEventListener('offline', () => { if (displayed?.session || wake) planRefresh(true); });
+window.addEventListener('online', () => {
+  $('#lockedOffline').hidden = true;
+  foreground();
+});
+window.addEventListener('offline', () => {
+  $('#lockedOffline').hidden = false;
+  if (displayed?.session || wake) planRefresh(true);
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(timer);
   else foreground();

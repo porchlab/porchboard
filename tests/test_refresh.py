@@ -367,6 +367,7 @@ def test_locked_signout_keeps_focus_through_failed_retries(tmp_path, monkeypatch
         signin(page, url, owner)
         page.route("**/api/settings", lambda route: route.abort(), times=2)
         page.clock.fast_forward(20001)
+        expect(page.locator("#recovery")).to_be_visible()
         signout = page.get_by_role("button", name="Sign out", exact=True)
         signout.focus()
         with page.expect_event(
@@ -377,3 +378,30 @@ def test_locked_signout_keeps_focus_through_failed_retries(tmp_path, monkeypatch
         expect(signout).to_be_focused()
         tick(page, 10)
         expect(page.locator("#signout")).to_be_focused()
+
+
+def test_schedule_retry_and_offline_recovery(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.route("**/api/events?*", lambda r: r.fulfill(status=503, json={}), times=2)
+        event = page.locator(".event").filter(has_text="Move")
+        event.focus()
+        tick(page, 20)
+        expect(event).to_be_focused()
+        retry = page.get_by_role("button", name="Retry")
+        retry.focus()
+        tick(page, 5)
+        expect(retry).to_be_focused()
+        tick(page, 10)
+        expect(page.locator("#refresh")).to_be_focused()
+        page.route("**/api/settings", lambda r: r.abort(), times=1)
+        page.clock.fast_forward(20001)
+        expect(page.locator("#status")).to_contain_text("unavailable")
+        page.context.set_offline(True)
+        expect(
+            page.locator("#recovery").get_by_text("Offline.", exact=False)
+        ).to_be_visible()
+        page.context.set_offline(False)
+        expect(page.locator("#recovery")).to_be_hidden()
+        expect(page.locator("#days")).to_be_visible()

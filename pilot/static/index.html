@@ -11,6 +11,7 @@
   <header><strong>PorchBoard</strong><span id="source"></span></header>
   <p id="status" role="status">Opening calendar…</p>
   <div id="recovery" hidden>
+    <p id="lockedOffline" role="status" hidden>Offline. Reconnect to check your session.</p>
     <button id="verifySession">Verify session</button>
     <button id="exitSession">Sign out</button>
   </div>
@@ -52,6 +53,7 @@
     </div>
     <p id="zoneWarning" role="alert"></p>
     <p id="setup"></p>
+    <button id="retrySchedule" hidden>Retry</button>
     <button id="reconnectSettings" hidden>Open connection settings</button>
     <div id="connectionState" role="status"></div>
     <p id="pendingDraft" hidden role="status">Draft hidden while access is unconfirmed. Refresh to recover it before adding another event.</p>
