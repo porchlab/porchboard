@@ -194,3 +194,79 @@ def test_service_restart_reconciles_missed_delete(tmp_path, monkeypatch, page):
         expect(page.locator(".event")).to_have_count(3)
         tick(page, 20)
         expect(page.locator("#upcoming")).not_to_contain_text("Move")
+
+
+def test_superseded_foreground_refresh(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.evaluate("""Object.defineProperty(document,'hidden',{value:true,configurable:true});
+            document.dispatchEvent(new Event('visibilitychange'))""")
+        page.clock.fast_forward(29000)
+        server.files["green"]["one.ics"] = entry("one", "Back in view", v=2)
+        pending = []
+        page.route("**/api/members", lambda r: pending.append(r), times=1)
+        with page.expect_response("**/api/settings"):
+            page.evaluate(
+                "delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))"
+            )
+        with page.expect_response("**/api/settings"):
+            page.clock.fast_forward(1100)
+        pending.pop().continue_()
+        expect(page.locator("#days")).to_contain_text("Back in view")
+        tick(page, 20)
+
+
+def test_outage_on_initial_load(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        assert page.request.post(
+            url + "/api/session", data={"code": guest}, headers={"X-PorchBoard": "1"}
+        ).ok
+        page.clock.install(time="2026-03-30T12:00:00Z")
+        page.clock.pause_at("2026-03-30T12:01:00Z")
+        page.route("**/api/settings", lambda r: r.abort(), times=1)
+        page.goto(url)
+        expect(page.locator("#status")).to_contain_text("unavailable")
+        tick(page, 5)
+        expect(page.locator(".event")).to_have_count(4)
+
+
+def test_back_forward_cache_while_locked(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.locator("#next").click()
+        expect(page.locator("h1")).to_contain_text("April")
+        page.locator("#create").click()
+        page.get_by_label("Event title").fill("Keep this")
+        page.route("**/api/settings", lambda r: r.abort(), times=1)
+        page.clock.fast_forward(20001)
+        expect(page.locator("#status")).to_contain_text("unavailable")
+        page.evaluate(
+            "window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))"
+        )
+        expect(page.locator("dialog")).to_be_hidden()
+        page.evaluate(
+            "window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))"
+        )
+        expect(page.get_by_label("Event title")).to_have_value("Keep this")
+        expect(page.locator("h1")).to_contain_text("April")
+
+
+def test_refresh_keeps_keyboard_position(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        for selector in (
+            "#members button:last-child",
+            "#days .date",
+            "#days .event",
+            "#upcoming button",
+        ):
+            control = page.locator(selector).first
+            control.focus()
+            key = control.get_attribute("data-calendar-focus")
+            server.files["green"]["two.ics"] = entry("two", "Moved name", v=2)
+            tick(page, 20)
+            expect(page.locator(":focus")).to_have_attribute("data-calendar-focus", key)
