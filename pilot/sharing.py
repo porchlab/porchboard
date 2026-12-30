@@ -108,6 +108,61 @@ def discover(row):
     return client, collections
 
 
+def reserve():
+    """Order manager discovery, member refresh and provider mutations."""
+    g.db.execute("UPDATE provider SET attempt=attempt+1")
+    return provider()
+
+
+def purge(source):
+    resources = g.db.execute("DELETE FROM resources WHERE source=?", (source,)).rowcount
+    days = g.db.execute("DELETE FROM coverage WHERE source=?", (source,)).rowcount
+    g.db.execute("UPDATE shared SET blocked=1 WHERE id=?", (source,))
+    return resources or days
+
+
+def inaccessible(client, key, found):
+    return (
+        client is None
+        or key in client.denied
+        or key not in found
+        and not client.partial
+        and key not in client.incomplete
+    )
+
+
+def observe(row, client, found):
+    """Persist confirmed revocations even if the manager action later fails."""
+    recheck(row["revision"], write=True)
+    with g.db:
+        changed = False
+        for key in shares():
+            if (
+                inaccessible(client, key, found)
+                and g.db.execute(
+                    "UPDATE shared SET applied=? WHERE id=? AND applied<?",
+                    (row["attempt"], key, row["attempt"]),
+                ).rowcount
+            ):
+                changed |= bool(purge(key))
+        if changed:
+            g.db.execute("UPDATE provider SET revision=?", (secrets.token_hex(16),))
+        return revision()
+
+
+def manager_discovery():
+    row = reserve()
+    g.db.commit()
+    try:
+        client, found = discover(row)
+    except caldav.Reconnect:
+        observe(row, None, {})
+        raise
+    current = observe(row, client, found)
+    recheck(current, write=True)
+    return found
+
+
 def revision():
     row = provider()
     return row["revision"] if row else None
@@ -176,14 +231,11 @@ def install(app):
     def connection():
         household.manager()
         if request.method in ("GET", "HEAD"):
-            g.db.execute("BEGIN")
+            g.db.execute("BEGIN IMMEDIATE" if "discover" in request.args else "BEGIN")
             row = provider()
             if not row or "discover" not in request.args:
                 return status()
-            g.db.commit()
-            _, found = discover(row)
-            recheck(row["revision"])
-            return status(found)
+            return status(manager_discovery())
         data = household.payload()
         old = revision()
         if data.get("revision") != old:
@@ -194,13 +246,14 @@ def install(app):
                 result = status()
             return result
         account, password = credentials(data)
+        existing = reserve()
         g.db.commit()
         client = caldav.Client(account, password)
         identity, found = client.discover()
-        existing = provider()
-        if existing and existing["revision"] == old:
+        if existing:
             try:
                 identity, found = reconcile_ids(client, identity, found, existing)
+                old = observe(existing, client, found)
             except caldav.Reconnect:
                 abort(409)
         recheck(old, write=True)
@@ -247,9 +300,7 @@ def install(app):
                 or type(edits) is not bool
             ):
                 abort(400)
-            g.db.commit()
-            _, found = discover(row)
-            recheck(row["revision"], write=True)
+            found = manager_discovery()
             calendar = found.get(key)
             if (
                 not calendar

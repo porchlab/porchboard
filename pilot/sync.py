@@ -264,8 +264,7 @@ def schedule():
         selected = sharing.shares()
         if not selected:
             return dict(events=[], calendars=[])
-        db.execute("UPDATE provider SET attempt=attempt+1")
-        row = sharing.provider()
+        row = sharing.reserve()
         zone = timezone()
     found, results = refresh(row, selected, windows, zone)
     sharing.recheck(row["revision"], write=True)
@@ -283,15 +282,22 @@ def schedule():
             ).rowcount:
                 abort(409)
             state, objects = results[key]
-            if state in ("denied", "reconnect"):
+            blocked = db.execute(
+                "SELECT blocked FROM shared WHERE id=?", (key,)
+            ).fetchone()[0]
+            if state in ("denied", "reconnect") or blocked and state != "ok":
                 attention = True
                 reconnect |= state == "reconnect"
-                db.execute("DELETE FROM resources WHERE source=?", (key,))
-                db.execute("DELETE FROM coverage WHERE source=?", (key,))
+                if sharing.purge(key):
+                    db.execute(
+                        "UPDATE provider SET revision=lower(hex(randomblob(16)))"
+                    )
                 continue
             if state == "ok":
                 replace(key, days, objects, now)
-                db.execute("UPDATE shared SET last_success=? WHERE id=?", (now, key))
+                db.execute(
+                    "UPDATE shared SET last_success=?,blocked=0 WHERE id=?", (now, key)
+                )
             info, items = snapshot(key, days, share, found.get(key), state)
             calendars.append(info)
             events.extend(items)

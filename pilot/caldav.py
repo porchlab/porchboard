@@ -295,7 +295,8 @@ class Client:
             if (
                 error.tag == D + "error"
                 and error_condition([error], scoped=True) != "denied"
-                and any(p is not None for p in missing_read_paths(error, actual))
+                and (targets := list(missing_read_paths(error, actual)))
+                and None not in targets
             ):
                 # Process a scoped HTTP failure like a partial home listing.
                 self.partial = True
@@ -405,7 +406,7 @@ class Client:
                 )
                 and not any(
                     path is not None
-                    for error in part.findall(D + "error")
+                    for error in (part.findall(D + "error") + row.findall(D + "error"))
                     for path in missing_read_paths(error, actual)
                 )
                 for part in relevant

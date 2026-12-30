@@ -32,6 +32,7 @@ MIGRATIONS = [
     CREATE UNIQUE INDEX shared_canonical ON shared(canonical);
     ALTER TABLE provider ADD COLUMN canonical TEXT;
     ALTER TABLE shared ADD COLUMN member INTEGER REFERENCES members;
+    ALTER TABLE shared ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE shared ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE shared ADD COLUMN last_success TEXT;
     ALTER TABLE provider ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;

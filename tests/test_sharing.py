@@ -58,7 +58,9 @@ def test_connect_and_manage(tmp_path, monkeypatch, caplog):
     assert failed.status_code == 424 and PASSWORD not in failed.text
     assert client.get(ENDPOINT).json["shared"] == shared["shared"]
     data = dict(
-        account=ACCOUNT, app_password=server.password, revision=shared["revision"]
+        account=ACCOUNT,
+        app_password=server.password,
+        revision=client.get(ENDPOINT).json["revision"],
     )
     server.principal = "/other/"
     assert client.post(ENDPOINT, json=data).status_code == 409

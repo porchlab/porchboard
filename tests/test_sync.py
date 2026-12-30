@@ -856,3 +856,55 @@ def test_independent_and_http_scoped_failure(tmp_path, monkeypatch):
     )
     phase = "independent"
     assert not client.get(SCHEDULE).json["events"]
+
+
+def test_manager_denial_blocks_later_stale_reads(tmp_path, monkeypatch):
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    member = login(app, guest)
+    assert len(member.get(SCHEDULE).json["events"]) == 4
+    server.access["green"] = "denied"
+    assert login(app, owner).get(ENDPOINT + "?discover=1").status_code == 200
+    monkeypatch.setattr(caldav, "exchange", lambda *args: (503, {}, b""))
+    stale = member.get(SCHEDULE).json
+    assert len(stale["events"]) == 2 and all(
+        e["calendar"] == "School" for e in stale["events"]
+    )
+
+
+def test_mixed_named_and_unnamed_denial(tmp_path, monkeypatch):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    member = login(app, guest)
+    assert len(member.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            other = (
+                "<d:resource><d:privilege><d:read/></d:privilege></d:resource>"
+                if mixed
+                else ""
+            )
+            error = (
+                '<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/home/green/</d:href><d:privilege><d:read/></d:privilege></d:resource>'
+                + other
+                + "</d:need-privileges></d:error>"
+            )
+            if mixed:
+                return 403, {}, error.encode()
+            return multi(
+                "<d:response><d:href>/home/</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat>"
+                + error
+                + "</d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    mixed = False
+    assert len(member.get(SCHEDULE).json["events"]) == 2
+    mixed = True
+    assert not member.get(SCHEDULE).json["events"]
