@@ -363,17 +363,27 @@ def occurrences(master, overrides, lower, stop):
 
 
 def validate_series_edit(calendar, zone):
-    """Use the actual expansion path through the next January spillover."""
-    stop = datetime(datetime.now(zone).year + 1, 2, 1, tzinfo=zone)
-    bounded(calendar, stop.date())
+    """Bound simple weekly editor eligibility arithmetically, without expansion."""
+    stop = date(datetime.now(zone).year + 1, 2, 1)
+    bounded(calendar, stop)
     master = calendar.walk("VEVENT")[0]
-    if master.start.year in (1, 9999):
+    origin = master.start
+    if origin.year in (1, 9999):
         raise ValueError("Unsupported date range")
-    try:
-        for _ in occurrences(master, {}, stop - timedelta(days=62), stop):
-            pass
-    except OverflowError as error:
-        raise ValueError("Unsupported date arithmetic") from error
+    rule = master["RRULE"]
+    count = rule.get("COUNT", [0])[0]
+    if (
+        count
+        and isinstance(origin, datetime)
+        and origin.tzinfo
+        and origin.tzinfo.utcoffset(None) is None
+    ):
+        stride = 7 * rule.get("INTERVAL", [1])[0]
+        elapsed = (stop + timedelta(days=2) - origin.date()).days
+        # No scan is needed while COUNT cannot expire. Once it can, the
+        # earlier candidates of a changing zone must fit the rule budget.
+        if count * stride <= elapsed and count > 4096:
+            raise ValueError("Recurrence exceeds expansion budget")
 
 
 class Resource:
@@ -523,7 +533,7 @@ class Resource:
             )
         return sorted(results.values(), key=lambda r: r["start"])
 
-    def rewrite(self, title, start=None, end=None):
+    def rewrite(self, title, start=None, end=None, *, view=None):
         """Patch supported fields on a fresh parse, never on expanded instances."""
         if self.reason:
             raise ValueError(self.reason)
@@ -561,6 +571,18 @@ class Resource:
         updated = patch_fields(self.raw, event, keys)
         if self.series:
             validate_series_edit(Calendar.from_ical(updated), self.zone)
+            candidate = Resource(
+                updated,
+                source=self.identity["source"],
+                href=self.identity["resource"],
+                version=self.identity["version"],
+                timezone=self.zone.key,
+            )
+            upper = date(datetime.now(self.zone).year + 1, 2, 1)
+            candidate.between(upper - timedelta(days=62), upper)
+            if view is not None:
+                candidate.between(*view)
+
         return updated
 
 

@@ -128,7 +128,13 @@ def install_fixture(app):
                         and data.get("whole_series") is not True
                     ):
                         abort(403)
-                    resources[key] = resource.rewrite(title, start, end)
+                    view = None
+                    if resource.series:
+                        view = (
+                            date.fromisoformat(data["view_start"]),
+                            date.fromisoformat(data["view_stop"]),
+                        )
+                    resources[key] = resource.rewrite(title, start, end, view=view)
                     return {"ok": True}
                 key = str(uuid4())
                 resources[key] = new_event(key, title, start, end)

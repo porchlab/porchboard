@@ -272,7 +272,8 @@ $('#today').onclick = () => load();
 view.onchange = () => load(focus);
 let editing;
 function openEditor(item) {
-  editing = item;
+  const [first,count] = range();
+  editing = item && {...item, view_start:first, view_stop:add(first,count)};
   form.reset();
   const fields = item?.editor || item;
   const readOnly = !!item && (!item.editor || !!item.reason);
@@ -299,7 +300,7 @@ form.onsubmit = async e => {
   saving = true;
   const draft = Object.fromEntries(new FormData(form));
   if (editing) Object.assign(draft, {resource:editing.resource, version:editing.version,
-    all_day:editing.all_day, whole_series:editing.series});
+    all_day:editing.all_day, whole_series:editing.series, view_start:editing.view_start, view_stop:editing.view_stop});
   for (const field of form.elements) field.disabled = true;
   try {
     await api('events', editing ? 'PUT' : 'POST', draft);

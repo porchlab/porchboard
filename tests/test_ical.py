@@ -457,3 +457,32 @@ def test_ordinal_filters_and_long_editable_series():
     )
     assert b"SUMMARY:New" in read(raw).rewrite("New")
     assert read(raw.replace(b"COUNT=10000", b"COUNT=4200")).reason
+
+
+def test_eligibility_does_not_expand_and_edit_checks_visible_range(monkeypatch):
+    from pilot import create_app, ical
+
+    base = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(ical, "rrulestr", lambda *a, **k: pytest.fail("Eager expansion"))
+        assert read(
+            base.replace(b"COUNT=6", b"COUNT=4200").replace(b"20260301T", b"19400301T")
+        ).reason
+    app = create_app(fictional=True)
+    resources = app.extensions["fixture_resources"]
+    raw = base.replace(b";COUNT=6", b"").replace(b"America/New_York", b"UTC")
+    resources["old"] = raw
+    client = app.test_client()
+    year = datetime.now().year + 14
+    first, stop = f"{year}-03-01", f"{year}-04-01"
+    event = client.get(f"/api/events?start={first}&end={stop}").json["events"][0]
+    old = year - 130
+    event.update(
+        start=f"{old}-03-01T10:00",
+        end=f"{old}-03-01T11:00",
+        whole_series=True,
+        view_start=first,
+        view_stop=stop,
+    )
+    assert client.put("/api/events", json=event).status_code == 400
+    assert resources["old"] == raw
