@@ -64,6 +64,8 @@ def report(client, calendar, start, stop):
         body.encode(),
         {"Depth": "1", "Content-Type": "application/xml; charset=utf-8"},
     )
+    if code == 403 and caldav.query_limit(data):
+        raise Unavailable
     if code in (403, 404, 410):
         raise Denied
     if code != 207 or "content-range" in headers:
@@ -136,19 +138,16 @@ def refresh(row, selected, windows, zone):
             for key in selected
             if key in found and found[key].readable
         }
-        results = {
-            key: jobs[key].result()
-            if key in jobs
-            else (
-                (
-                    "stale"
-                    if key in client.incomplete or (client.partial and key not in found)
-                    else "denied"
-                ),
-                {},
-            )
-            for key in selected
-        }
+        results = {}
+        for key in selected:
+            if key in client.denied or key in found and not found[key].readable:
+                results[key] = ("denied", {})
+            elif key in jobs:
+                results[key] = jobs[key].result()
+            elif key in client.incomplete or client.partial:
+                results[key] = ("stale", {})
+            else:
+                results[key] = ("denied", {})
     return found, results
 
 

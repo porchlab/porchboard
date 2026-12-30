@@ -78,6 +78,18 @@ def exchange(url, method, headers, body, timeout):
         conn.close()
 
 
+def query_limit(data):
+    try:
+        root = ElementTree.fromstring(data, forbid_dtd=True)
+    except (ParseError, DefusedXmlException, LookupError, ValueError):
+        return False
+    return (
+        root.tag == D + "error"
+        and root.find(D + "number-of-matches-within-limits") is not None
+        and root.find(D + "need-privileges") is None
+    )
+
+
 def multistatus(data):
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
@@ -117,6 +129,7 @@ class Client:
     def __init__(self, account, password):
         self._credentials = (account, password)
         self.incomplete = set()
+        self.denied = set()
         self.partial = False
         self.deadline = time.monotonic() + 11
 
@@ -144,15 +157,17 @@ class Client:
 
     def propfind(self, url, properties_xml, depth=0):
         body = f'<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>{properties_xml}</d:prop></d:propfind>'.encode()
-        actual, code, _, data = self.request(
+        actual, code, headers, data = self.request(
             "PROPFIND",
             url,
             body,
             {"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"},
         )
+        if code == 403 and query_limit(data):
+            raise Unavailable
         if code in (403, 410):
             raise Reconnect
-        if code != 207:
+        if code != 207 or "content-range" in headers:
             raise Unavailable
         return actual, multistatus(data)
 
@@ -189,25 +204,43 @@ class Client:
             kind = props.get(D + "resourcetype")
             url = target(actual, row.findtext(D + "href")).rstrip("/") + "/"
             key = digest(account + "\n" + urlsplit(url).path)
-            if kind is None:
-                statuses = [
-                    p.findtext(D + "status", "").split()[1:2]
-                    for p in [row, *row.findall(D + "propstat")]
-                ]
-                if not any(
-                    code in (["403"], ["404"], ["410"]) for code in statuses if code
-                ):
-                    self.incomplete.add(key)
-                    if url.rstrip("/") == actual.rstrip("/"):
-                        self.partial = True
+            # Optional properties commonly have a separate 404 propstat.
+            # Only the row or its resource type establishes removal.
+            relevant = [
+                row,
+                *(
+                    p
+                    for p in row.findall(D + "propstat")
+                    if p.find(D + "prop/" + D + "resourcetype") is not None
+                ),
+            ]
+            codes = {
+                parts[1]
+                for p in relevant
+                if len(parts := p.findtext(D + "status", "").split()) >= 2
+            }
+            if codes & {"403", "404", "410"}:
+                self.denied.add(key)
+                found.pop(key, None)
+                if url.rstrip("/") == actual.rstrip("/"):
+                    raise Reconnect
+                continue
+            if key in self.denied:
+                continue
+            if kind is None or codes - {"200"}:
+                self.incomplete.add(key)
+                if url.rstrip("/") == actual.rstrip("/"):
+                    self.partial = True
                 continue
             if kind.find(C + "calendar") is None:
+                self.denied.add(key)
                 continue
             components = props.get(C + "supported-calendar-component-set")
             if components is not None and not any(
                 c.get("name", "").upper() == "VEVENT"
                 for c in components.findall(C + "comp")
             ):
+                self.denied.add(key)
                 continue
             if key in found:
                 raise Unavailable

@@ -219,3 +219,51 @@ def test_live_deselect_includes_open_details(tmp_path, monkeypatch, page):
         page.locator("#refresh").click()
         expect(page.locator("#setup")).to_contain_text("No calendars shared")
         expect(page.locator(".event")).to_have_count(0)
+
+
+def test_mixed_discovery_and_limits(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    phase = "limit"
+
+    def wrapped(url, method, *args):
+        if method == "REPORT" and phase == "limit":
+            return (
+                403,
+                {},
+                b'<error xmlns="DAV:"><number-of-matches-within-limits/></error>',
+            )
+        if url.endswith("/home/") and phase != "limit":
+            if phase == "range":
+                return (
+                    207,
+                    {"content-range": "bytes 0-50/200"},
+                    multi(response("/home/", "<d:resourcetype/>"))[2],
+                )
+            rows = response("/home/", "<d:resourcetype/>").replace(
+                "200 OK", "503 Error"
+            )
+            rows += (
+                response("/home/green/", "<d:resourcetype/>")
+                .replace("200 OK", "503 Error")
+                .replace(
+                    "</d:response>",
+                    "<d:propstat><d:prop><d:displayname/></d:prop><d:status>HTTP/1.1 404 Missing</d:status></d:propstat></d:response>",
+                )
+            )
+            rows += "<d:response><d:href>/home/blue/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>"
+            return multi(rows)
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for phase in ("limit", "range", "mixed"):
+        result = client.get(SCHEDULE).json
+        assert len(result["events"]) == (2 if phase == "mixed" else 4)
+        assert all(c["stale"] for c in result["calendars"])
+        if phase == "mixed":
+            assert {e["calendar"] for e in result["events"]} == {"Outdoors"}
