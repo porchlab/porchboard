@@ -14,7 +14,7 @@ export async function api(path, method = 'GET', body) {
   try {
     return await requestJSON(path, method, body, session, controller.signal, ++requestOrder);
   } catch (error) {
-    if (session === sessionVersion && path.startsWith('connection') && method !== 'GET' &&
+    if (session === sessionVersion && path.startsWith('connection') && (method !== 'GET' || path.includes('?discover')) &&
         (!error.status || error.status >= 500)) {
       invalidateSchedule();
       void load(focus);

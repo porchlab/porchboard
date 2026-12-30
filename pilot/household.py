@@ -74,6 +74,12 @@ def provision(directory=None):
         if version > len(MIGRATIONS):
             raise RuntimeError("Database is newer than this service")
         for number, sql in enumerate(MIGRATIONS[version:], version + 1):
+            # Development databases may already have the visibility counter.
+            if number == 5 and any(
+                col["name"] == "visibility"
+                for col in db.execute("PRAGMA table_info(provider)")
+            ):
+                sql = ""
             statement = ""
             for line in sql.splitlines(keepends=True):
                 statement += line

@@ -72,7 +72,15 @@ def reconcile_ids(client, identity, found, row):
         and row["account"] not in (identity, client.legacy_account)
     ):
         raise caldav.Reconnect
-    recheck(row["revision"], write=True, observation=(row, client.denied))
+
+    def missing_selections():
+        # Evaluate under the revision check's writer lock. The provider uses
+        # canonical IDs while upgraded households may still use older keys.
+        for selected in g.db.execute("SELECT id,canonical FROM shared"):
+            if inaccessible(client, selected["canonical"] or selected["id"], found):
+                yield selected["id"]
+
+    recheck(row["revision"], write=True, observation=(row, missing_selections()))
     with g.db:
         g.db.execute(
             "UPDATE provider SET canonical=? WHERE canonical IS NULL", (identity,)

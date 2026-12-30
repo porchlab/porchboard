@@ -1024,13 +1024,21 @@ def test_overlapping_refreshes_preserve_independent_denials_and_retry(
         assert len(early.get(SCHEDULE).json["events"]) == 4
 
 
-def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["report", "missing", "alias"])
+def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch, mode):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
     from pilot import caldav
 
     server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    if mode == "alias":
+        db = household.connect(app.config["DATABASE"])
+        with db:
+            db.execute(
+                "UPDATE shared SET canonical=id,id='previous' WHERE label='Outdoors'"
+            )
+        db.close()
     member = login(app, guest)
     manager = login(app, owner)
     assert len(member.get(SCHEDULE).json["events"]) == 4
@@ -1039,6 +1047,13 @@ def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch):
     waiting, release = Event(), Event()
 
     def wrapped(url, method, *args):
+        if mode != "report" and url.endswith("/home/"):
+            waiting.set()
+            assert release.wait(5)
+            if mode == "missing":
+                del server.access["green"]
+            else:
+                server.access["green"] = "denied"
         if method == "REPORT":
             if url.endswith("/green/"):
                 return 403, {}, b""
@@ -1059,12 +1074,17 @@ def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch):
     assert not member.get(SCHEDULE).json["events"]
 
 
-def test_visibility_upgrade(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing", [True, False])
+def test_visibility_upgrade(tmp_path, monkeypatch, existing):
     with monkeypatch.context() as context:
         context.setattr(household, "MIGRATIONS", household.MIGRATIONS[:4])
         path = household.provision(tmp_path)
     db = household.connect(path)
     with db:
+        if existing:
+            db.execute(
+                "ALTER TABLE provider ADD COLUMN visibility INTEGER NOT NULL DEFAULT 0"
+            )
         db.execute(
             "INSERT INTO provider(singleton,account,secret,revision) VALUES(1,'test',X'00','rev')"
         )
@@ -1074,7 +1094,8 @@ def test_visibility_upgrade(tmp_path, monkeypatch):
     db.close()
 
 
-def test_lost_schedule_response_after_revocation(tmp_path, monkeypatch, page):
+@pytest.mark.parametrize("endpoint", ["schedule", "connection"])
+def test_lost_schedule_response_after_revocation(tmp_path, monkeypatch, page, endpoint):
     from conftest import serve
     from playwright.sync_api import expect
 
@@ -1084,13 +1105,16 @@ def test_lost_schedule_response_after_revocation(tmp_path, monkeypatch, page):
     with serve(app) as url:
         page.clock.set_fixed_time("2026-03-30T12:00:00Z")
         page.goto(url)
-        page.get_by_label("Household access code").fill(guest)
+        page.get_by_label("Household access code").fill(owner)
         page.get_by_text("Sign in", exact=True).click()
         expect(page.locator(".event")).to_have_count(4)
         server.access["green"] = "denied"
 
-        pending.append("schedule")
-        page.locator("#refresh").click()
+        if endpoint == "connection":
+            page.locator("summary").click()
+            expect(page.locator("#discover")).to_be_visible()
+        pending.append(endpoint)
+        page.locator("#refresh" if endpoint == "schedule" else "#discover").click()
         expect(page.locator(".event")).to_have_count(2)
         assert not pending
         expect(page.locator("#upcoming")).not_to_contain_text("Move")
