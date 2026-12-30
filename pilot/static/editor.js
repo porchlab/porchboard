@@ -40,7 +40,7 @@ export function eventEditor(api, refresh, verify) {
 
   function suspend() {
     if (!active) return;
-    if (active.readOnly && !active.copyOnly) return close();
+    if (active.readOnly && !active.copyOnly) return close(true);
     // Hide the draft pending a fresh household read. Never restore an
     // unselected calendar or keep options from a previous sharing revision.
     const saved = {context:active, source:active.item?.source || fields.source.value,

@@ -246,6 +246,9 @@ function refreshActive() {
 }
 
 function invalidateSchedule(preserve = true) {
+  // Return focus from read-only details before removing their opener.
+  if (preserve) editor.suspend();
+  else editor.close();
   if (!preserve) displacedFocus = undefined;
   else if (document.activeElement?.closest('#days,#members,#upcoming')) {
     displacedFocus = document.activeElement.dataset.calendarFocus;
@@ -253,8 +256,6 @@ function invalidateSchedule(preserve = true) {
   events = [];
   calendarState = null;
   for (const id of ['#details','#empty','#sync','#upcoming','#days','#members']) $(id).replaceChildren();
-  if (preserve) editor.suspend();
-  else editor.close();
 }
 
 async function load(date, retryConflict = true, automatic = false) {

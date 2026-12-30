@@ -481,3 +481,20 @@ def test_focus_after_remote_sharing_and_member_changes(tmp_path, monkeypatch, pa
         tick(page, 10)
         expect(page.locator("#members")).to_contain_text("Oak")
         expect(event).to_be_focused()
+        entry = page.locator(".event").filter(has_text="Delete")
+        entry.focus()
+        page.keyboard.press("Enter")
+        expect(page.locator("dialog")).to_be_visible()
+        state = manager.get(ENDPOINT + "?discover").json
+        assert share(manager, state, "Blue", "Workshop").status_code == 200
+        tick(page, 20)
+        expect(page.locator("dialog")).to_be_hidden()
+        expect(entry).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(page.locator("dialog")).to_be_visible()
+        state = manager.get(ENDPOINT).json
+        key = next(c["id"] for c in state["shared"] if c["label"] == "Workshop")
+        manager.delete(ENDPOINT + "/" + key, json={"revision": state["revision"]})
+        tick(page, 20)
+        expect(entry).to_have_count(0)
+        expect(page.locator("#view")).to_be_focused()
