@@ -165,3 +165,21 @@ recover the credential. Keep them out of source control, web roots and shared
 folders. Disable request body logging, debugging and credential capture in
 proxies and monitoring tools. The browser uses no persistent calendar or
 provider credential storage. Use the tests' simulated provider for development.
+
+### Read the household schedule
+
+Choose an optional member when sharing a calendar. Use **Everyone** to clear
+the member filter. Month covers six full weeks, Week shows seven days and
+Agenda shows fourteen. **Next seven days** follows today in the household time
+zone even while browsing another month. **Refresh** checks live permissions
+and requests the visible and upcoming ranges from selected calendars. Times
+beside **Last synced** use the browser's local zone.
+
+Complete responses replace the corresponding days per calendar. PorchBoard
+uses collection, resource, UID, recurrence identity and ETag to reconcile
+changes. The server stores mapped events and sync times in the private household
+database. A temporary or partial response leaves previous results marked stale
+and read-only. Incomplete means some dates have no successful result yet.
+Revoked credentials, removed collections and lost read access hide affected
+events. Stop sharing or disconnect to remove the corresponding cached records.
+Switching the household time zone clears cached local times.

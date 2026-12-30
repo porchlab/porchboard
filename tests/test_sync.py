@@ -1,0 +1,160 @@
+from datetime import datetime, timedelta
+
+from fake_dav import ENDPOINT, LOGIN, SCHEDULE, setup, share
+from test_access import login
+
+from pilot import create_app, household
+from pilot.ical import new_event
+
+
+def entry(uid, title="Walk", when="2026-03-30T14:00", v=1):
+    start = datetime.fromisoformat(when)
+    return f'"{v}"', new_event(uid, title, start, start + timedelta(hours=1))
+
+
+def household_calendar(tmp_path, monkeypatch):
+    server, app, owner, guest = setup(tmp_path, monkeypatch)
+    client = login(app, owner)
+    client.post("/api/members", json={"name": "River", "color": "#116644"})
+    state = client.post(ENDPOINT, json=LOGIN).json
+    key = next(c["id"] for c in state["calendars"] if c["title"] == "Green")
+    first = client.put(
+        ENDPOINT + "/" + key,
+        json=dict(label="Outdoors", edits=True, member=1, revision=state["revision"]),
+    ).json
+    share(client, first, "Blue", "School")
+    server.files["green"] = {"one.ics": entry("one"), "two.ics": entry("two", "Move")}
+    server.files["blue"] = {
+        "one.ics": entry("one"),
+        "drop.ics": entry("drop", "Delete"),
+    }
+    server.files["private"] = {"secret.ics": entry("secret", "Hidden")}
+    return server, app, owner, guest
+
+
+def test_reconcile(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    first = client.get(SCHEDULE)
+    assert first.status_code == 200 and "Hidden" not in first.text
+    events = first.json["events"]
+    assert len(events) == 4
+    assert sum(item["title"] == "Walk" for item in events) == 2
+    for event in events:
+        if event["calendar"] == "Outdoors":
+            assert event["member_ids"] == [1] and event["editor"]
+        else:
+            assert event["reason"] and not event["editor"]
+    assert {q[0] for q in server.queries} == {"blue", "green"}
+    server.files["green"]["one.ics"] = entry("one", "Changed", v=2)
+    server.files["green"]["two.ics"] = entry("two", "Moved", "2026-04-04T09:00", 2)
+    del server.files["blue"]["drop.ics"]
+    for _ in range(2):
+        assert sorted(e["title"] for e in client.get(SCHEDULE).json["events"]) == [
+            "Changed",
+            "Walk",
+        ]
+        spill = client.get(SCHEDULE.replace("04-01", "04-12")).json
+        assert sorted(e["title"] for e in spill["events"]) == [
+            "Changed",
+            "Moved",
+            "Walk",
+        ]
+    server.files["green"].clear()
+    server.failures["green"] = "partial"
+    server.files["blue"]["one.ics"] = entry("one", "Fresh", v=2)
+    result = client.get(SCHEDULE).json
+    assert sorted(e["title"] for e in result["events"]) == ["Changed", "Fresh"]
+    stale = next(c for c in result["calendars"] if c["stale"])
+    assert (
+        stale["label"] == "Outdoors" and stale["last_success"] and not stale["editable"]
+    )
+    server.failures["green"] = 503
+    restart = login(create_app(directory=tmp_path), guest)
+    assert [e["title"] for e in restart.get(SCHEDULE).json["events"]] == [
+        "Changed",
+        "Fresh",
+    ]
+    server.failures.clear()
+    assert [e["title"] for e in client.get(SCHEDULE).json["events"]] == ["Fresh"]
+    server.failures["green"] = 503
+    assert [e["title"] for e in client.get(SCHEDULE).json["events"]] == ["Fresh"]
+    manager = login(app, owner)
+    rev = manager.get(ENDPOINT).json["revision"]
+    manager.delete(ENDPOINT, json=dict(revision=rev))
+    assert client.get(SCHEDULE).json == dict(events=[], calendars=[])
+    db = household.connect(app.config["DATABASE"])
+    for table in ("resources", "coverage", "occurrences"):
+        assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+    db.close()
+
+
+def test_upcoming_and_invalid_responses(tmp_path, monkeypatch):
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    server.files["green"]["later.ics"] = entry("later", "Later", "2026-06-07T14:00")
+    both = SCHEDULE + "&today=2026-06-03"
+    assert len(client.get(both).json["events"]) == 5
+    assert len(server.queries) == 4
+    assert any("20260602T000000Z" in q for _, q in server.queries)
+    server.files["blue"]["broken.ics"] = ('"1"', b"bad event")
+    stale = client.get(both).json
+    assert len(stale["events"]) == 5 and any(c["stale"] for c in stale["calendars"])
+    server.failures["blue"] = 403
+    hidden = client.get(both).json
+    assert hidden["attention"] and len(hidden["events"]) == 3
+    server.failures["blue"] = 503
+    assert len(client.get(both).json["events"]) == 3
+    server.password = "revoked"
+    revoked = client.get(both).json
+    assert revoked["reconnect"] and not revoked["events"]
+
+
+def test_refresh_views(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        entries = page.locator("#days .event")
+        expect(entries).to_have_count(4)
+        expect(page.locator("#upcoming button")).to_have_count(4)
+        expect(page.locator("#sync")).to_contain_text("Last synced")
+        entries.filter(has_text="Delete").click()
+        expect(page.locator("#details")).to_contain_text(
+            "School · Everyone · Read-only"
+        )
+        page.locator("#cancel").click()
+        page.locator("#members").get_by_text("River").click()
+        expect(entries).to_have_count(2)
+        entries.filter(has_text="Move").click()
+        expect(page.locator("#details")).to_contain_text("Outdoors · River")
+        page.locator("#cancel").click()
+        server.files["green"]["one.ics"] = entry("one", "Changed", v=2)
+        server.files["green"]["two.ics"] = entry("two", "Moved", "2026-04-04T09:00", 2)
+        del server.files["blue"]["drop.ics"]
+        for view in ["Month", "Week", "Agenda"]:
+            page.locator("#view").select_option(view)
+            for _ in range(2):
+                with page.expect_response("**/api/events?*"):
+                    page.locator("#refresh").click()
+                expect(page.locator("#status")).to_be_empty()
+                expect(entries).to_have_count(2)
+                expect(entries.filter(has_text="Moved")).to_have_count(1)
+                expect(entries.filter(has_text="Changed")).to_have_count(1)
+                expect(page.locator("#upcoming button")).to_have_count(2)
+        server.failures["green"] = "partial"
+        server.files["green"].clear()
+        page.locator("#refresh").click()
+        expect(page.locator("#sync")).to_contain_text("Stale")
+        expect(entries).to_have_count(2)
+        server.failures.clear()
+        page.locator("#refresh").click()
+        expect(page.locator("#empty")).to_contain_text("No events")
+        page.locator("#members").get_by_text("Everyone").click()
+        expect(entries).to_have_count(1)
+        expect(entries.first).to_contain_text("Walk")

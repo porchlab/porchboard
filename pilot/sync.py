@@ -1,0 +1,294 @@
+"""Reconcile only complete per-calendar CalDAV responses with the household cache."""
+
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+from urllib.parse import unquote, urlsplit
+
+from flask import abort, g, request
+
+from . import caldav, household, interval, sharing
+from .caldav import C, D, Unavailable
+from .ical import Resource
+
+
+class Denied(Unavailable):
+    pass
+
+
+def ranges():
+    start, stop = interval()
+    windows = [(start, stop)]
+    try:
+        if request.args.get("today"):
+            today = date.fromisoformat(request.args["today"])
+            until = today + timedelta(days=7)
+            if (
+                today < stop
+                and until > start
+                and (max(stop, until) - min(start, today)).days <= 62
+            ):
+                windows = [(min(start, today), max(stop, until))]
+            else:
+                windows.append((today, until))
+        if any(first.year < 2 or end.year > 9998 for first, end in windows):
+            abort(400)
+        return windows
+    except (ValueError, OverflowError):
+        abort(400)
+
+
+def dates(windows):
+    return sorted(
+        {
+            (first + timedelta(days=i)).isoformat()
+            for first, end in windows
+            for i in range((end - first).days)
+        }
+    )
+
+
+def report(client, calendar, start, stop):
+    # Pad UTC by a day for floating, all-day and cross-zone boundaries.
+    lower = (start - timedelta(days=1)).strftime("%Y%m%d")
+    upper = (stop + timedelta(days=1)).strftime("%Y%m%d")
+    body = f"""<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+      <d:prop><d:getetag/><c:calendar-data/></d:prop>
+      <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">
+      <c:time-range start="{lower}T000000Z" end="{upper}T000000Z"/>
+      </c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"""
+    _, code, headers, data = client.request(
+        "REPORT",
+        calendar.url,
+        body.encode(),
+        {"Depth": "1", "Content-Type": "application/xml; charset=utf-8"},
+    )
+    if code in (403, 404, 410):
+        raise Denied
+    if code != 207 or "content-range" in headers:
+        raise Unavailable
+    for row in caldav.multistatus(data):
+        if (
+            row.find(D + "status") is not None
+            or row.find(D + "error") is not None
+            or any(not caldav.success(p) for p in row.findall(D + "propstat"))
+        ):
+            raise Unavailable
+        url = caldav.target(calendar.url, row.findtext(D + "href"))
+        if not url.startswith(calendar.url):
+            raise Unavailable
+        leaf = unquote(url[len(calendar.url) :], errors="strict")
+        if not leaf or leaf in (".", "..") or "/" in leaf or "\\" in leaf:
+            raise Unavailable
+        props = caldav.properties(row)
+        etag = props[D + "getetag"].text
+        raw = props[C + "calendar-data"].text
+        if (
+            not raw
+            or not etag
+            or not re.fullmatch(r'(?:W/)?"[^"\x00-\x20\x7f]*"', etag)
+        ):
+            raise Unavailable
+        yield household.digest(leaf), urlsplit(url).path, etag, raw
+
+
+def fetch(client, calendar, windows, zone):
+    objects = {}
+    uids = set()
+    try:
+        for start, stop in windows:
+            for key, path, etag, raw in report(client, calendar, start, stop):
+                if key in objects:
+                    if objects[key][:3] != (path, etag, raw):
+                        raise Unavailable
+                    continue
+                resource = Resource(raw, calendar.id, key, etag, zone)
+                if resource.uid in uids:
+                    raise Unavailable
+                uids.add(resource.uid)
+                items = {}
+                for first, end in windows:
+                    for item in resource.between(first, end):
+                        items[item["recurrence_id"]] = item
+                objects[key] = (path, etag, raw, resource.uid, list(items.values()))
+        return "ok", objects
+    except caldav.Reconnect:
+        return "reconnect", {}
+    except Denied:
+        return "denied", {}
+    except Exception:
+        # Provider-controlled XML or ICS failures must never log payloads,
+        # discard a previous success, or break an unrelated calendar.
+        return "stale", {}
+
+
+def refresh(row, selected, windows, zone):
+    try:
+        client, found = sharing.discover(row)
+    except caldav.Reconnect:
+        return {}, dict.fromkeys(selected, ("reconnect", {}))
+    except Unavailable:
+        return {}, dict.fromkeys(selected, ("stale", {}))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = {
+            key: pool.submit(fetch, client, found[key], windows, zone)
+            for key in selected
+            if key in found and found[key].readable
+        }
+        results = {
+            key: jobs[key].result() if key in jobs else ("denied", {})
+            for key in selected
+        }
+    if any(state == "reconnect" for state, _ in results.values()):
+        return {}, dict.fromkeys(selected, ("reconnect", {}))
+    return found, results
+
+
+def overlaps(item, day):
+    return item["start"][:10] <= day and (
+        item["end"] > day + "T00:00:00"
+        or item["start"] == item["end"]
+        and item["start"][:10] == day
+    )
+
+
+def replace(source, days, objects, now):
+    db = g.db
+    # Forget superseded versions everywhere, including previously cached
+    # spillover dates. A moved object can retain a UID but acquire a new href.
+    placeholders = ",".join("?" for _ in days)
+    old = {
+        r[0]
+        for r in db.execute(
+            f"SELECT DISTINCT resource FROM occurrences WHERE source=? AND day IN ({placeholders})",
+            (source, *days),
+        )
+    }
+    obsolete = old - objects.keys()
+    for key, (path, etag, _, uid, _) in objects.items():
+        obsolete.update(
+            r[0]
+            for r in db.execute(
+                """SELECT resource FROM resources WHERE source=? AND (resource=? OR uid=?)
+            AND (resource<>? OR version<>? OR uid<>?)""",
+                (source, key, uid, key, etag, uid),
+            )
+        )
+    for key in obsolete:
+        db.execute(
+            "DELETE FROM coverage WHERE source=? AND day IN (SELECT day FROM occurrences WHERE source=? AND resource=?)",
+            (source, source, key),
+        )
+        db.execute("DELETE FROM resources WHERE source=? AND resource=?", (source, key))
+    db.execute(
+        f"DELETE FROM occurrences WHERE source=? AND day IN ({placeholders})",
+        (source, *days),
+    )
+    for key, (path, etag, _, uid, items) in objects.items():
+        rows = [
+            (source, key, day, json.dumps(item))
+            for item in items
+            for day in days
+            if overlaps(item, day)
+        ]
+        if not rows:
+            continue
+        db.execute(
+            """INSERT INTO resources VALUES(?,?,?,?,?) ON CONFLICT(source,resource) DO UPDATE SET path=excluded.path""",
+            (source, key, path, uid, etag),
+        )
+        db.executemany("INSERT INTO occurrences VALUES(?,?,?,?)", rows)
+    db.executemany(
+        "INSERT OR REPLACE INTO coverage VALUES(?,?,?)",
+        [(source, day, now) for day in days],
+    )
+
+
+def snapshot(source, days, share, calendar, state):
+    marks = ",".join("?" for _ in days)
+    stamp, count = g.db.execute(
+        f"SELECT MIN(checked),COUNT(*) FROM coverage WHERE source=? AND day IN ({marks})",
+        (source, *days),
+    ).fetchone()
+    editable = state == "ok" and sharing.allowed(share, calendar)
+    rows = g.db.execute(
+        f"SELECT DISTINCT entry FROM occurrences WHERE source=? AND day IN ({marks})",
+        (source, *days),
+    )
+    events = []
+    for row in rows:
+        item = json.loads(row[0])
+        if state != "ok":
+            item["reason"] = "Stale calendar. Refresh before editing."
+        elif not editable:
+            item["reason"] = item["reason"] or "Read-only calendar."
+        if item["reason"]:
+            item["editor"] = None
+        item.update(
+            calendar=share["label"],
+            member_ids=[share["member"]] if share["member"] else [],
+        )
+        events.append(item)
+    info = dict(
+        id=source,
+        label=share["label"],
+        member=share["member"],
+        editable=editable,
+        stale=state != "ok",
+        complete=count == len(days),
+        last_success=stamp,
+    )
+    return info, events
+
+
+def timezone():
+    return g.db.execute("SELECT timezone FROM settings").fetchone()[0]
+
+
+def schedule():
+    windows = ranges()
+    days = dates(windows)
+    db = g.db
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        selected = sharing.shares()
+        if not selected:
+            return dict(events=[], calendars=[])
+        db.execute("UPDATE provider SET attempt=attempt+1")
+        row = sharing.provider()
+        zone = timezone()
+    found, results = refresh(row, selected, windows, zone)
+    sharing.recheck(row["revision"], write=True)
+    if zone != timezone():
+        abort(409)
+    now = datetime.now(UTC).isoformat()
+    events = []
+    calendars = []
+    attention = reconnect = False
+    with db:
+        for key, share in selected.items():
+            if not db.execute(
+                "UPDATE shared SET applied=? WHERE id=? AND applied<?",
+                (row["attempt"], key, row["attempt"]),
+            ).rowcount:
+                abort(409)
+            state, objects = results[key]
+            if state in ("denied", "reconnect"):
+                attention = True
+                reconnect |= state == "reconnect"
+                db.execute("DELETE FROM resources WHERE source=?", (key,))
+                db.execute("DELETE FROM coverage WHERE source=?", (key,))
+                continue
+            if state == "ok":
+                replace(key, days, objects, now)
+            info, items = snapshot(key, days, share, found.get(key), state)
+            calendars.append(info)
+            events.extend(items)
+    return dict(
+        events=events,
+        calendars=calendars,
+        attention=attention,
+        reconnect=reconnect,
+        timezone=zone,
+    )

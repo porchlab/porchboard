@@ -1,5 +1,5 @@
 // Credentials are sent once to the same-origin server. No browser storage.
-export function sharing(api, button, changed) {
+export function sharing(api, button, changed, people) {
   const comparable = title => title.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
   const get = id => document.getElementById(id);
   const panel = get('icloud');
@@ -55,13 +55,19 @@ export function sharing(api, button, changed) {
         toggle.append(edits, 'Allow household edits');
         const submit = document.createElement('button');
         submit.textContent = share ? 'Update sharing' : 'Share calendar';
-        row.append(label,toggle,submit);
+        const assigned = document.createElement('label');
+        const member = document.createElement('select');
+        member.add(new Option('Everyone',''));
+        for (const person of people()) member.add(new Option(person.name,person.id));
+        member.value = share?.member || '';
+        assigned.append('Member for this calendar',member);
+        row.append(label,assigned,toggle,submit);
         if (share?.edits && !calendar.writable) {
           row.append(' Editing is paused. Update sharing to remove the stored edit permission.');
         }
         row.onsubmit = e => {
           e.preventDefault();
-          run('/'+calendar.id,'PUT',{label:name.value,edits:edits.checked});
+          run('/'+calendar.id,'PUT',{label:name.value,edits:edits.checked,member:Number(member.value)||null});
         };
       }
       if (share) row.append(remove(share));

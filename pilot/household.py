@@ -27,6 +27,20 @@ MIGRATIONS = [
     CREATE TABLE provider (singleton INTEGER PRIMARY KEY CHECK(singleton=1), account TEXT NOT NULL, secret BLOB NOT NULL, revision TEXT NOT NULL);
     CREATE TABLE shared (id TEXT PRIMARY KEY, provider INTEGER NOT NULL DEFAULT 1 REFERENCES provider ON DELETE CASCADE, label TEXT NOT NULL, edits INTEGER NOT NULL CHECK(edits IN (0,1)));
     """,
+    """
+    ALTER TABLE shared ADD COLUMN member INTEGER REFERENCES members;
+    ALTER TABLE shared ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE provider ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE coverage(source TEXT REFERENCES shared ON DELETE CASCADE, day TEXT,
+      checked TEXT NOT NULL, PRIMARY KEY(source,day));
+    CREATE TABLE resources(source TEXT REFERENCES shared ON DELETE CASCADE, resource TEXT,
+      path TEXT NOT NULL, uid TEXT NOT NULL, version TEXT NOT NULL,
+      PRIMARY KEY(source,resource), UNIQUE(source,uid));
+    CREATE TABLE occurrences(source TEXT, resource TEXT, day TEXT, entry TEXT NOT NULL,
+      FOREIGN KEY(source,resource) REFERENCES resources ON DELETE CASCADE);
+    CREATE INDEX by_day ON occurrences(source,day);
+    CREATE INDEX by_object ON occurrences(source,resource);
+    """,
 ]
 
 
@@ -188,10 +202,15 @@ def install(app, directory, secure):
             except (ZoneInfoNotFoundError, ValueError, OSError):
                 abort(400)
             with g.db:
-                g.db.execute("UPDATE settings SET timezone=?", (zone,))
+                if g.db.execute(
+                    "UPDATE settings SET timezone=? WHERE timezone<>?", (zone, zone)
+                ).rowcount:
+                    g.db.execute("DELETE FROM coverage")
+                    g.db.execute("DELETE FROM resources")
         return dict(
             timezone=g.db.execute("SELECT timezone FROM settings").fetchone()[0],
             role=g.role,
+            revision=sharing.revision(),
             remaining=max(0, g.expires - time.time()),
         )
 
@@ -232,29 +251,6 @@ def install(app, directory, secure):
 
     sharing.install(app)
 
-    @app.get("/api/events")
-    def events():
-        from . import interval
+    from . import sync
 
-        interval()
-        from . import caldav
-
-        g.db.execute("BEGIN")
-        row = sharing.provider()
-        selected = sharing.shares()
-        g.db.commit()
-        if not row or not selected:
-            return dict(events=[], calendars=[])
-        try:
-            _, found = sharing.discover(row)
-        except caldav.Unavailable:
-            found = {}
-        sharing.recheck(row["revision"])
-        visible = [
-            dict(id=key, label=s["label"])
-            for key, s in selected.items()
-            if key in found and found[key].readable
-        ]
-        return dict(
-            events=[], calendars=visible, attention=len(visible) != len(selected)
-        )
+    app.add_url_rule("/api/events", view_func=sync.schedule)

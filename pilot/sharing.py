@@ -39,7 +39,12 @@ def client_for(row):
 
 def shares():
     return {
-        row["id"]: dict(id=row["id"], label=row["label"], edits=bool(row["edits"]))
+        row["id"]: dict(
+            id=row["id"],
+            label=row["label"],
+            member=row["member"],
+            edits=bool(row["edits"]),
+        )
         for row in g.db.execute("SELECT * FROM shared ORDER BY label,id")
     }
 
@@ -157,7 +162,7 @@ def install(app):
             raise caldav.Unavailable from None
         with g.db:
             g.db.execute(
-                """INSERT INTO provider VALUES(1,?,?,?)
+                """INSERT INTO provider(singleton,account,secret,revision) VALUES(1,?,?,?)
                 ON CONFLICT(singleton) DO UPDATE SET secret=excluded.secret,revision=excluded.revision""",
                 (identity, encrypted, secrets.token_hex(16)),
             )
@@ -173,6 +178,15 @@ def install(app):
             abort(409)
         found = None
         if request.method == "PUT":
+            member = data.get("member")
+            if member is not None and (
+                type(member) is not int
+                or not 0 < member < 2**63
+                or not g.db.execute(
+                    "SELECT 1 FROM members WHERE id=?", (member,)
+                ).fetchone()
+            ):
+                abort(400)
             label, edits = data.get("label"), data.get("edits")
             if (
                 not isinstance(label, str)
@@ -192,9 +206,9 @@ def install(app):
             ):
                 abort(403)
             g.db.execute(
-                """INSERT INTO shared(id,label,edits) VALUES(?,?,?)
-                ON CONFLICT(id) DO UPDATE SET label=excluded.label,edits=excluded.edits""",
-                (key, label.strip(), edits),
+                """INSERT INTO shared(id,label,edits,member) VALUES(?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET label=excluded.label,edits=excluded.edits,member=excluded.member""",
+                (key, label.strip(), edits, member),
             )
         else:
             g.db.execute("DELETE FROM shared WHERE id=?", (key,))

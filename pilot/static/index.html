@@ -55,15 +55,23 @@
       <select id="view" aria-label="View">
         <option>Agenda</option><option>Week</option><option>Month</option>
       </select>
+      <button id="refresh">Refresh</button>
       <button class="primary" id="create">Add event</button>
     </nav>
     <h1></h1>
     <div id="members"></div>
+    <div id="sync" aria-live="polite"></div>
+    <aside id="dashboard" hidden>
+      <h2>Next seven days</h2>
+      <div id="upcoming"></div>
+    </aside>
+    <p id="empty"></p>
     <div id="days"></div>
   </main>
   <dialog>
     <form>
       <h2>New event</h2>
+      <div id="details"></div>
       <label>Event title<input name="title" required maxlength="180"></label>
       <label>Start<input name="start" type="datetime-local" required></label>
       <label>End<input name="end" type="datetime-local" required></label>
