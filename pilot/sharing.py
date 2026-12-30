@@ -182,7 +182,7 @@ def revision():
     return row["revision"] if row else None
 
 
-def recheck(expected, *, write=False, observation=None):
+def recheck(expected, *, write=False, observation=None, expected_zone=None):
     # Discovery runs outside SQLite's writer lock. Verify the session and
     # sharing snapshot again before returning private data or committing.
     g.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -192,7 +192,10 @@ def recheck(expected, *, write=False, observation=None):
     ).fetchone()
     if not user or user["role"] != g.role:
         abort(401)
-    if revision() != expected:
+    if revision() != expected or (
+        expected_zone is not None
+        and expected_zone != g.db.execute("SELECT timezone FROM settings").fetchone()[0]
+    ):
         # Never publish the obsolete result. An unrelated selection may have
         # changed while the provider was confirming an access revocation.
         current = provider()

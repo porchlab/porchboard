@@ -1024,7 +1024,7 @@ def test_overlapping_refreshes_preserve_independent_denials_and_retry(
         assert len(early.get(SCHEDULE).json["events"]) == 4
 
 
-@pytest.mark.parametrize("mode", ["report", "missing", "alias"])
+@pytest.mark.parametrize("mode", ["report", "missing", "alias", "timezone"])
 def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch, mode):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -1047,7 +1047,7 @@ def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch, mode)
     waiting, release = Event(), Event()
 
     def wrapped(url, method, *args):
-        if mode != "report" and url.endswith("/home/"):
+        if mode in ("missing", "alias") and url.endswith("/home/"):
             waiting.set()
             assert release.wait(5)
             if mode == "missing":
@@ -1065,11 +1065,16 @@ def test_denial_survives_other_calendar_deselection(tmp_path, monkeypatch, mode)
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(member.get, SCHEDULE)
         assert waiting.wait(5)
-        manager.delete(
-            ENDPOINT + "/" + blue["id"], json=dict(revision=state["revision"])
-        )
+        if mode == "timezone":
+            manager.put("/api/settings", json={"timezone": "Asia/Tokyo"})
+        else:
+            manager.delete(
+                ENDPOINT + "/" + blue["id"], json=dict(revision=state["revision"])
+            )
         release.set()
         assert pending.result().status_code == 409
+    if mode == "timezone":
+        assert member.get("/api/settings").json["visibility"] > state["visibility"]
     monkeypatch.setattr(caldav, "exchange", lambda *args: (503, {}, b""))
     assert not member.get(SCHEDULE).json["events"]
 
@@ -1153,3 +1158,32 @@ def test_independent_report_denial_and_empty_cache(tmp_path, monkeypatch):
     server.access["blue"] = "denied"
     manager.get(ENDPOINT + "?discover=1")
     assert member.get("/api/settings").json["visibility"] > before
+
+
+@pytest.mark.parametrize("stage", ["principal", "home", "event"])
+def test_early_lookup_and_malformed_report_denials(tmp_path, monkeypatch, stage):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if (stage == "principal" and url.endswith("/root/")) or (
+            stage == "home" and url.endswith("/principal/")
+        ):
+            return multi(
+                "<d:response><d:href>/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status><d:error><d:permission-denied/></d:error></d:response>"
+            )
+        if stage == "event" and method == "REPORT" and url.endswith("/green/"):
+            return multi(
+                "<d:response><d:href>/home/green/one.ics</d:href><d:status>HTTP/1.1 403 Forbidden</d:status><d:error><d:need-privileges><d:resource><d:href>/home/bad name/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == (2 if stage == "event" else 0)
+    assert result["attention"]

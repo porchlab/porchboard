@@ -101,7 +101,7 @@ function render() {
   $('h1').textContent = format(focus, {month:'long', year:'numeric'});
   const visible = events.filter(item => !filter || item.member_ids.includes(filter));
   const choose = id => {
-    if (loading) return;
+    if (loading || !calendarState) return;
     filter = id;
     render();
     $('#members [aria-pressed=true]')?.focus();
@@ -184,7 +184,7 @@ let loading = false, verifyAfterLoad = false, displayed;
 function invalidateSchedule() {
   events = [];
   calendarState = null;
-  for (const id of ['#details','#empty','#sync','#upcoming','#days']) $(id).replaceChildren();
+  for (const id of ['#details','#empty','#sync','#upcoming','#days','#members']) $(id).replaceChildren();
   dialog.close();
   form.reset();
   editing = null;

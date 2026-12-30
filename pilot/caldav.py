@@ -171,7 +171,7 @@ def access_denied(row, parts, base):
             "403" in codes
             and condition != "query"
             and not any(
-                path is not None
+                bool(path)
                 for error in errors
                 for path in missing_read_paths(error, base)
             )
@@ -180,7 +180,7 @@ def access_denied(row, parts, base):
     return False
 
 
-def multistatus(data, discovery=None, *, report_url=None):
+def multistatus(data, discovery=None, *, report_url=None, lookup=None):
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (ParseError, DefusedXmlException, LookupError, ValueError):
@@ -188,6 +188,21 @@ def multistatus(data, discovery=None, *, report_url=None):
     if root.tag != D + "multistatus":
         raise Unavailable
     rows = root.findall(D + "response")
+    if lookup:
+        url, tag = lookup
+        for row in rows:
+            parts = [
+                row,
+                *(
+                    p
+                    for p in row.findall(D + "propstat")
+                    if p.find(D + "prop/" + tag) is not None
+                ),
+            ]
+            if access_denied(row, parts, url) or any(
+                True for _ in missing_read_paths(row, url)
+            ):
+                raise Reconnect
     if report_url:
         collection = urlsplit(report_url).path.rstrip("/") + "/"
         if any(
@@ -293,7 +308,7 @@ class Client:
             raise Unavailable from None
         raise Unavailable
 
-    def propfind(self, url, properties_xml, depth=0):
+    def propfind(self, url, properties_xml, depth=0, lookup=None):
         body = f'<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>{properties_xml}</d:prop></d:propfind>'.encode()
         actual, code, headers, data = self.request(
             "PROPFIND",
@@ -321,14 +336,17 @@ class Client:
             raise Reconnect
         if code != 207:
             raise Unavailable
+        rows = multistatus(
+            data, self if depth else None, lookup=(actual, lookup) if lookup else None
+        )
         if "content-range" in headers:
             if not depth:
                 raise Unavailable
             self.partial = True
-        return actual, multistatus(data, self if depth else None)
+        return actual, rows
 
     def link(self, url, name, tag):
-        actual, rows = self.propfind(url, f"<{name}/>")
+        actual, rows = self.propfind(url, f"<{name}/>", lookup=tag)
         if len(rows) != 1:
             raise Unavailable
         prop = properties(rows[0]).get(tag)
