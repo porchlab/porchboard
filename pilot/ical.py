@@ -31,6 +31,15 @@ def in_zone(value, zone):
     return local
 
 
+def time_basis(event, key):
+    value = event[key].dt
+    if not isinstance(value, datetime):
+        return "All day"
+    if value.tzinfo is None:
+        return "Floating time"
+    return str(event[key].params.get("TZID") or "UTC")
+
+
 def unsafe(event, zone):
     title = str(event.get("SUMMARY", ""))
     if not title.strip() or len(title) > 180:
@@ -456,7 +465,17 @@ class Resource:
         self.cancelled = str(
             self.master.get("STATUS", "")
         ).upper() == "CANCELLED" and bool(roots)
-        if self.cancelled or len(events) != 1 or not roots or "METHOD" in self.calendar:
+        if (
+            self.cancelled
+            or len(events) != 1
+            or not roots
+            or "METHOD" in self.calendar
+            or isinstance(self.master["UID"], list)
+            or any(
+                part.name not in ("VEVENT", "VTIMEZONE")
+                for part in self.calendar.subcomponents
+            )
+        ):
             self.reason = "Manage cancellations, scheduling and series exceptions in Apple Calendar."
         else:
             self.reason = unsafe(self.master, self.zone)
@@ -467,6 +486,51 @@ class Resource:
                     self.reason = (
                         "This series starts outside the supported editing range."
                     )
+
+    def time_basis(self):
+        return [
+            time_basis(self.master, key)
+            for key in ("DTSTART", "DTEND")
+            if key in self.master
+        ]
+
+    def recurrence_summary(self):
+        if not self.series:
+            return ""
+        rule = self.master.get("RRULE")
+        if not rule or isinstance(rule, list):
+            return "Custom series. Review details in Apple Calendar"
+        freq = str(rule.get("FREQ", [""])[0]).upper()
+        unit = {
+            "WEEKLY": "week",
+            "DAILY": "day",
+            "MONTHLY": "month",
+            "YEARLY": "year",
+        }.get(freq)
+        if not unit:
+            return "Custom series. Review details in Apple Calendar"
+        step = rule.get("INTERVAL", [1])[0]
+        count = rule.get("COUNT", [None])[0]
+        text = "Every " + unit if step == 1 else f"Every {step} {unit}s"
+        partial = (
+            set(rule) - {"FREQ", "INTERVAL", "COUNT", "UNTIL"}
+            or any(k in self.master for k in ("RDATE", "EXDATE", "RECURRENCE-ID"))
+            or len(self.calendar.walk("VEVENT")) > 1
+        )
+        if count:
+            text += f" · rule count {count}" if partial else f" · {count} occurrences"
+        if rule.get("BYDAY"):
+            text += " · " + ", ".join(map(str, rule["BYDAY"]))
+        if rule.get("UNTIL"):
+            cutoff = rule["UNTIL"][0]
+            text += " · until " + cutoff.isoformat()
+            if isinstance(cutoff, datetime) and not cutoff.tzinfo:
+                text += " (local time)"
+        if partial:
+            text += (
+                " · Partial summary. Review recurrence and exceptions in Apple Calendar"
+            )
+        return text
 
     def fields(self, e):
         return dict(
@@ -544,6 +608,8 @@ class Resource:
                 **fields,
                 uid=self.uid,
                 series=self.series,
+                recurrence=self.recurrence_summary(),
+                time_basis=self.time_basis(),
                 recurrence_id=slot.isoformat() if self.series else None,
                 reason=self.reason,
                 editor=None if self.reason else self.fields(self.master),
@@ -618,4 +684,9 @@ def new_event(uid, title, start, end, weekly=False):
     if weekly:
         event.add("rrule", {"FREQ": "WEEKLY"})
     cal.add_component(event)
+    if isinstance(start, datetime) and start.tzinfo:
+        cal.add_missing_timezones(
+            first_date=date(max(1, start.year - 1), 1, 1),
+            last_date=date(min(9999, end.year + 50), 1, 1),
+        )
     return cal.to_ical()

@@ -48,8 +48,46 @@ class Server:
         self.failures = {}
         self.queries = []
         self.incomplete = set()
+        self.mutations = []
+        self.serial = 100
 
     def object(self, method, path, headers, body):
+        if method in ("PUT", "GET", "DELETE"):
+            _, home, key, name = path.split("/")
+            assert home == "home" and name
+            current = self.files[key].get(name)
+            if method == "GET":
+                return (
+                    (200, {"etag": current[0]}, current[1])
+                    if current
+                    else (404, {}, b"")
+                )
+            self.mutations.append(
+                (
+                    method,
+                    key,
+                    name,
+                    headers.get("If-Match"),
+                    headers.get("If-None-Match"),
+                )
+            )
+            if self.access[key] != "write":
+                return 403, {}, b""
+            if headers.get("If-None-Match") == "*":
+                assert method == "PUT"
+                if current:
+                    return 412, {}, b""
+            else:
+                assert "If-Match" in headers
+                if not current or headers["If-Match"] != current[0]:
+                    return 412, {}, b""
+            if method == "DELETE":
+                del self.files[key][name]
+                return 204, {}, b""
+            self.serial += 1
+            etag = f'"v{self.serial}"'
+            self.files[key][name] = etag, body
+            return (204 if current else 201), {"etag": etag}, b""
         assert method == "REPORT"
         assert headers["Depth"] == "1"
         key = path.split("/")[2]

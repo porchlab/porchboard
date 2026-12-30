@@ -1,9 +1,9 @@
+import {eventEditor} from './editor.js';
 import {sharing} from './sharing.js';
 
 const $ = s => document.querySelector(s);
 const status = $('#status');
-const dialog = $('dialog');
-const form = $('dialog form');
+
 
 // Order successful reads. A conflicting rejection requires fresh authorization.
 let requestOrder = 0, lastVerified = 0;
@@ -48,16 +48,27 @@ async function requestJSON(path, method, body, session, signal, order) {
     status.textContent = 'Access denied. Check your role and calendar permissions.';
   }
   const value = await response.json();
+  if (session === sessionVersion && path === 'events' && value.session_changed && order >= lastVerified) {
+    editor.close();
+    lockCalendar();
+  }
   // A panel can close while the server is still changing sharing.
   if (session === sessionVersion && path.startsWith('connection') &&
       ([409,424].includes(response.status) || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision || value.visibility !== displayed?.visibility)))) {
     invalidateSchedule();
     void load(focus);
   }
-  if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
+  if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status, current:value.current});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
-    if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility) && order >= lastVerified) invalidateSchedule();
+    if (order >= lastVerified) {
+      editor.verifySession(value.session);
+      if (displayed && displayed.session !== value.session) {
+        hideManager();
+        invalidateSchedule(false);
+      }
+    }
+    if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility || value.timezone !== displayed.zone) && order >= lastVerified) invalidateSchedule();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
   }
@@ -181,13 +192,12 @@ function renew(settings, requestedAt) {
 }
 
 let loading = false, verifyAfterLoad = false, displayed;
-function invalidateSchedule() {
+function invalidateSchedule(preserve = true) {
   events = [];
   calendarState = null;
   for (const id of ['#details','#empty','#sync','#upcoming','#days','#members']) $(id).replaceChildren();
-  dialog.close();
-  form.reset();
-  editing = null;
+  if (preserve) editor.suspend();
+  else editor.close();
 }
 
 async function load(date, retryConflict = true) {
@@ -232,6 +242,10 @@ async function load(date, retryConflict = true) {
       })
     ]);
     if (token !== generation) return;
+    if (schedule.session && schedule.session !== settings.session) {
+      editor.close();
+      return lockCalendar();
+    }
     if (schedule.conflict) {
       invalidateSchedule();
       if (retryConflict) return load(date,false);
@@ -251,7 +265,7 @@ async function load(date, retryConflict = true) {
       const started = Date.now();
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
-      if (current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision || current.visibility !== settings.visibility) {
+      if (current.session !== settings.session || current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision || current.visibility !== settings.visibility) {
         return load(date);
       }
     }
@@ -261,11 +275,13 @@ async function load(date, retryConflict = true) {
     if (schedule.timezone && schedule.timezone !== activeZone) return load(date);
     if (schedule.unavailable && calendarState?.calendars?.length &&
         displayed?.start === start && displayed.stop === add(start,count) &&
-        displayed.zone === activeZone && displayed.revision === settings.revision && displayed.visibility === settings.visibility &&
+        displayed.session === settings.session && displayed.zone === activeZone && displayed.revision === settings.revision && displayed.visibility === settings.visibility &&
         displayed.today === today && displayed.role === settings.role) {
       schedule.calendars = calendarState.calendars.map(c => ({...c, stale:true, editable:false}));
       schedule.events = calendarState.events.map(e => ({...e, editor:null, reason:'Stale calendar. Refresh before editing.'}));
     }
+    if (displayed && !settings.fictional && !schedule.unavailable &&
+        (displayed.visibility !== schedule.visibility || displayed.revision !== schedule.revision)) editor.suspend();
     members = people;
     refreshMembers();
     calendarState = schedule;
@@ -273,7 +289,8 @@ async function load(date, retryConflict = true) {
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
-    displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
+    displayed = {focus, session:settings.session, expiresAt, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
+    editor.resume(schedule, displayed, members);
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
@@ -287,7 +304,7 @@ async function load(date, retryConflict = true) {
       : settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
       ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
       : 'No calendars shared yet. Ask a manager to set up your household.';
-    $('#create').hidden = !settings.fictional;
+    $('#create').hidden = !settings.fictional && !schedule.calendars?.some(c => c.editable);
     $('#create').disabled = false;
     $('main').hidden = false;
     status.textContent = '';
@@ -319,7 +336,7 @@ async function load(date, retryConflict = true) {
 function lockCalendar(unavailable = false) {
   const remaining = expiresAt - Date.now();
   if (remaining <= 0) return clearCalendar({status:401});
-  clearCalendar({});
+  clearCalendar({}, true);
   locked = true;
   if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
   status.textContent = (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
@@ -340,7 +357,7 @@ function showSignout(state) {
 sessionChannel?.addEventListener('message', e => showSignout(e.data));
 let memberSubmission;
 
-function clearCalendar(error) {
+function clearCalendar(error, temporary = false) {
     generation++;
     loading = verifyAfterLoad = false;
     sessionVersion++;
@@ -355,12 +372,11 @@ function clearCalendar(error) {
     displayed = focus = today = activeZone = undefined;
     $('#manage').open = false;
     clearSharing();
+    if (temporary) editor.suspend();
+    else editor.close();
     for (const f of document.forms) f.reset();
     for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
     $('#signin').hidden = error.status !== 401;
-    dialog.close();
-    editing = null;
-    form.reset();
     events = members = [];
     calendarState = null;
     if (error.status === 401) filter = null;
@@ -382,51 +398,20 @@ $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
 $('#refresh').onclick = () => load(focus);
 view.onchange = () => load(focus);
-let editing;
+const editor = eventEditor(api, async (date,createdFor) => {
+  if (createdFor !== undefined && filter && filter !== createdFor) filter = null;
+  invalidateSchedule(false);
+  await load(date);
+}, () => { if (displayed && !displayed.fictional) void checkSession(); });
+
 function openEditor(item) {
-  if (loading) return;
-  editing = item && {...item, view_start:displayed.start, view_stop:displayed.stop};
-  form.reset();
-  const fields = item?.calendar ? item : item?.editor || item;
-  const readOnly = !!item && (!!item.calendar || !item.editor || !!item.reason);
-  $('#details').textContent = item?.calendar ? item.calendar+' · '+who(item)+' · '+(item.reason ? 'Read-only' : 'Viewing only · provider permits edits') : '';
-  $('dialog h2').textContent = readOnly ? 'Event details' : item?.series ? 'Edit whole series' : item ? 'Edit event' : 'New event';
-  form.elements.title.value = fields?.title || '';
-  for (const key of ['start','end']) {
-    const field = form.elements[key];
-    field.type = fields?.all_day ? 'date' : 'datetime-local';
-    field.value = fields ? fields[key].slice(0,fields.all_day ? 10 : 19) : focus+(key==='start'?'T09:00':'T10:00');
-    field.disabled = readOnly;
-  }
-  form.elements.title.disabled = readOnly;
-  $('dialog .primary').hidden = readOnly;
-  $('dialog form p').textContent = item?.reason || (fields?.all_day ? 'All day. End is the first day after the event.' : '');
-  dialog.showModal();
+  if (loading || !displayed || !calendarState) return;
+  const choices = (calendarState.calendars || []).filter(c => c.editable).map(c => ({
+    ...c, person:members.find(member => member.id === c.member)?.name || 'Everyone'
+  }));
+  editor.open(item, displayed, choices, filter, item && who(item));
 }
 $('#create').onclick = () => openEditor(null);
-$('#cancel').onclick = () => dialog.close();
-let saving = false;
-dialog.oncancel = e => { if (saving) e.preventDefault(); };
-form.onsubmit = async e => {
-  e.preventDefault();
-  if (saving || (editing && (editing.calendar || !editing.editor || editing.reason))) return;
-  saving = true;
-  const draft = Object.fromEntries(new FormData(form));
-  if (editing) Object.assign(draft, {resource:editing.resource, version:editing.version,
-    all_day:editing.all_day, whole_series:editing.series, view_start:editing.view_start, view_stop:editing.view_stop});
-  for (const field of form.elements) field.disabled = true;
-  try {
-    await api('events', editing ? 'PUT' : 'POST', draft);
-    dialog.close();
-    await load(draft.start.slice(0,10));
-  } catch (error) {
-    if (error.status === 401) return;
-    $('dialog form p').textContent = 'Could not save. Check the times and connection.';
-  } finally {
-    saving = false;
-    for (const field of form.elements) field.disabled = false;
-  }
-};
 
 // Serialize sign-in attempts in same-origin tabs. The version also invalidates
 // queued sign-ins when a peer signs out or a page leaves the document.
@@ -562,7 +547,7 @@ async function checkSession() {
       if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
       if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
-      if (settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
+      if (settings.session !== displayed?.session || settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
   }

@@ -2,11 +2,13 @@
 
 import json
 import re
+import unicodedata
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import unquote, urlsplit
 
-from flask import abort, g, request
+from flask import abort, current_app, g, request
 
 from . import caldav, household, interval, sharing
 from .caldav import C, D, Unavailable
@@ -91,12 +93,13 @@ def report(client, calendar, start, stop):
             or not re.fullmatch(r'(?:W/)?"[^"\x00-\x20\x7f]*"', etag)
         ):
             raise Unavailable
-        yield household.digest(leaf), urlsplit(url).path, etag, raw
+        # Decode only for validation. Escaped reserved characters can
+        # distinguish two different CalDAV resources.
+        yield household.digest(url[len(calendar.url) :]), urlsplit(url).path, etag, raw
 
 
-def fetch(client, calendar, windows, zone):
+def fetch(client, calendar, windows, zone, uids):
     objects = {}
-    uids = set()
     failed = False
     for start, stop in windows:
         try:
@@ -132,9 +135,10 @@ def refresh(row, selected, windows, zone):
         return None, {}, dict.fromkeys(selected, ("reconnect", {}))
     except Unavailable:
         return None, {}, dict.fromkeys(selected, ("stale", {}))
+    observed = {key: set() for key in selected}
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {
-            key: pool.submit(fetch, client, found[key], windows, zone)
+            key: pool.submit(fetch, client, found[key], windows, zone, observed[key])
             for key in selected
             if key in found and found[key].readable
         }
@@ -148,6 +152,13 @@ def refresh(row, selected, windows, zone):
                 results[key] = ("stale", {})
             else:
                 results[key] = ("denied", {})
+    # A validated object establishes delivery even if the next window
+    # fails or a newer refresh makes this snapshot obsolete.
+    if g.db.execute("SELECT 1 FROM submissions WHERE confirmed=0 LIMIT 1").fetchone():
+        with g.db:
+            for uids in observed.values():
+                for uid in uids:
+                    observe_uid(uid)
     return client, found, results
 
 
@@ -156,6 +167,14 @@ def overlaps(item, day):
         item["end"] > day + "T00:00:00"
         or item["start"] == item["end"]
         and item["start"][:10] == day
+    )
+
+
+def observe_uid(uid):
+    # A generated UID proves delivery even if another device has already
+    # edited or moved it. The receipt cannot authorize any calendar access.
+    g.db.execute(
+        "UPDATE submissions SET confirmed=1 WHERE uid=? AND confirmed=0", (uid,)
     )
 
 
@@ -198,8 +217,8 @@ def replace(source, days, objects, now):
             for day in days
             if overlaps(item, day)
         ]
-        if not rows:
-            continue
+        # A padded query may observe a rename just outside the rendered
+        # days. Retain its identity for conflicts without publishing it.
         db.execute(
             """INSERT INTO resources VALUES(?,?,?,?,?) ON CONFLICT(source,resource) DO UPDATE SET path=excluded.path""",
             (source, key, path, uid, etag),
@@ -208,6 +227,25 @@ def replace(source, days, objects, now):
     db.executemany(
         "INSERT OR REPLACE INTO coverage VALUES(?,?,?)",
         [(source, day, now) for day in days],
+    )
+
+
+def strong(value):
+    return isinstance(value, str) and re.fullmatch(r'"[!#-~]*"', value) is not None
+
+
+def locator_binding(item):
+    return household.digest(
+        json.dumps(
+            [
+                "event-v1",
+                household.browser_session(),
+                item["source"],
+                item["resource"],
+                item["uid"],
+                item["version"],
+            ]
+        )
     )
 
 
@@ -222,18 +260,44 @@ def snapshot(source, days, share, calendar, state):
     ).fetchone()
     editable = state == "ok" and sharing.allowed(share, calendar)
     rows = g.db.execute(
-        f"SELECT DISTINCT entry FROM occurrences WHERE source=? AND day IN ({marks})",
+        f"""SELECT DISTINCT entry,path FROM occurrences JOIN resources USING(source,resource)
+        WHERE source=? AND day IN ({marks})""",
         (source, *days),
     )
     events = []
+    locators = {}
+    vault = sharing.vault() if editable else None
     for row in rows:
         item = json.loads(row[0])
         if state != "ok":
             item["reason"] = "Stale calendar. Refresh before editing."
+        elif not strong(item["version"]):
+            item["reason"] = "Read-only event. A strong calendar version is required."
         elif not editable:
             item["reason"] = item["reason"] or "Read-only calendar."
         if item["reason"]:
             item["editor"] = None
+        else:
+            # A refresh of this range can evict an event moved to another
+            # month while its editor is still open. Keep the URL private.
+            key = item["resource"]
+            if key not in locators:
+                payload = [locator_binding(item), row["path"]]
+                locators[key] = vault.encrypt(json.dumps(payload).encode()).decode()
+            # Leave space for all other fields including a 180-character
+            # edited title, even if JSON needs to escape every character.
+            size = len(
+                json.dumps(
+                    [item["uid"], item["version"], locators[key]], ensure_ascii=False
+                ).encode()
+            )
+            if size + 4096 > current_app.config["MAX_CONTENT_LENGTH"]:
+                item["reason"] = (
+                    "This calendar identifier is too long. Manage this event in Apple Calendar."
+                )
+                item["editor"] = None
+            else:
+                item["locator"] = locators[key]
         item.update(
             calendar=share["label"],
             member_ids=[share["member"]] if share["member"] else [],
@@ -264,6 +328,38 @@ def schedule():
         selected = sharing.shares()
         if not selected:
             return dict(events=[], calendars=[])
+
+        # Distinguish identically labeled destinations even when only one
+        # of them is currently readable or writable.
+        def comparable(label):
+            return " ".join(unicodedata.normalize("NFKC", label).casefold().split())
+
+        names = dict(db.execute("SELECT id,name FROM members"))
+
+        def caption(label, c):
+            return comparable(label + " · " + names.get(c["member"], "Everyone"))
+
+        labels = Counter(comparable(c["label"]) for c in selected.values())
+        captions = Counter(caption(c["label"], c) for c in selected.values())
+        reserved = set(labels)
+        options = set(captions)
+        for key, c in selected.items():
+            if (
+                labels[comparable(c["label"])] > 1
+                or captions[caption(c["label"], c)] > 1
+            ):
+                prefix = c["label"] + " · " + key[:10]
+                candidate = prefix
+                index = 1
+                while (
+                    comparable(candidate) in reserved
+                    or caption(candidate, c) in options
+                ):
+                    index += 1
+                    candidate = f"{prefix} ({index})"
+                c["label"] = candidate
+                reserved.add(comparable(candidate))
+                options.add(caption(candidate, c))
         row = sharing.reserve()
         zone = timezone()
     client, found, results = refresh(row, selected, windows, zone)
@@ -319,6 +415,7 @@ def schedule():
         abort(409)
     return dict(
         visibility=visibility,
+        session=household.browser_session(),
         revision=row["revision"],
         events=events,
         calendars=calendars,

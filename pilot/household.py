@@ -55,6 +55,28 @@ MIGRATIONS = [
     """
     ALTER TABLE provider ADD COLUMN lookup_attempt INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    CREATE TABLE submissions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL REFERENCES shared ON DELETE CASCADE,
+        uid TEXT UNIQUE NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0
+    );
+    """,
+    """
+    -- Keep opaque idempotency receipts when a calendar is deselected.
+    -- They grant no access and contain no event fields or provider URLs.
+    ALTER TABLE submissions RENAME TO selected_submissions;
+    CREATE TABLE submissions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, uid TEXT UNIQUE NOT NULL,
+        confirmed INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO submissions SELECT * FROM selected_submissions;
+    DROP TABLE selected_submissions;
+    """,
+    """
+    ALTER TABLE submissions ADD COLUMN dispatched INTEGER NOT NULL DEFAULT 0;
+    -- Existing receipts may have been sent before an interrupted restart.
+    UPDATE submissions SET dispatched=1;
+    """,
 ]
 
 
@@ -104,6 +126,11 @@ def provision(directory=None):
 
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def browser_session():
+    """Non-authorizing binding for private in-memory drafts across a lock."""
+    return digest("draft-session:" + g.sid)
 
 
 def invite(db, label, role):
@@ -231,6 +258,7 @@ def install(app, directory, secure):
         return dict(
             timezone=g.db.execute("SELECT timezone FROM settings").fetchone()[0],
             role=g.role,
+            session=browser_session(),
             revision=sharing.revision(),
             visibility=sharing.visibility(),
             remaining=max(0, g.expires - time.time()),
@@ -273,6 +301,9 @@ def install(app, directory, secure):
 
     sharing.install(app)
 
-    from . import sync
+    from . import sync, writes
 
     app.add_url_rule("/api/events", view_func=sync.schedule)
+    app.add_url_rule(
+        "/api/events", view_func=writes.mutate, methods=["POST", "PUT", "DELETE"]
+    )

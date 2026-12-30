@@ -48,6 +48,7 @@
     </div>
     <p id="zoneWarning" role="alert"></p>
     <p id="setup"></p>
+    <p id="pendingDraft" hidden role="status">Draft hidden while access is unconfirmed. Refresh to recover it before adding another event.</p>
     <nav aria-label="Calendar">
       <button id="previous" aria-label="Previous period">‹</button>
       <button id="today">Today</button>
@@ -68,14 +69,22 @@
     <p id="empty"></p>
     <div id="days"></div>
   </main>
-  <dialog>
-    <form>
-      <h2>New event</h2>
+  <dialog aria-labelledby="editorHeading">
+    <form method="post" autocomplete="off">
+      <h2 id="editorHeading">New event</h2>
+      <label id="destination" hidden>Calendar<select name="source"></select></label>
       <div id="details"></div>
       <label>Event title<input name="title" required maxlength="180"></label>
+      <div id="options" hidden>
+        <label><input type="checkbox" name="all_day">All day</label>
+        <label><input type="checkbox" name="weekly">Repeat weekly</label>
+      </div>
       <label>Start<input name="start" type="datetime-local" required></label>
       <label>End<input name="end" type="datetime-local" required></label>
+      <div id="scope"></div>
       <p role="alert"></p>
+      <div id="comparison"></div>
+      <button type="button" id="remove" hidden>Delete</button>
       <button type="button" id="cancel">Cancel</button>
       <button class="primary">Save</button>
     </form>

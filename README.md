@@ -190,3 +190,37 @@ spelling before the first upgrade sync, a previously selected calendar may
 appear as **Unmatched**. Retry discovery. If it remains unmatched, verify the
 calendar in Apple Calendar, stop sharing the unmatched entry, and explicitly
 share the correct calendar again. PorchBoard never links by title alone.
+
+### Edit a connected calendar
+
+Both household roles can use **Add event** when a shared calendar allows
+edits and the latest provider check confirms access. Choose the destination
+and check its household label and member mapping. Everyone in the household
+and anyone with access to that calendar can see the result. The manager's
+member mapping is local to PorchBoard. Changing it sends no invitation.
+
+Enter times in the displayed household zone. For an all-day event, enter
+the first day after the event as the end. **Repeat weekly** creates a weekly
+series. Editing an occurrence opens the series master. Saving or deleting
+affects the whole series, including past dates. Use Apple Calendar for
+individual exceptions, invitations, calendar moves and other view-only items.
+
+PorchBoard checks live access and uses
+[conditional CalDAV requests](https://www.rfc-editor.org/rfc/rfc4791.html#section-5.3.2).
+A create has a stable submission identifier, UID and destination through
+retries. SQLite retains opaque submission, calendar and generated event IDs
+across deselection to prevent duplicate retries. It stores no pending draft or
+write queue. A temporary session lock hides the draft until the same session
+and calendar access are verified again.
+Updates and deletes require the original strong ETag. PorchBoard reads the
+provider object before rewriting it and checks the resulting event after PUT.
+Delete requires explicit confirmation and a successful provider response.
+
+If a change conflicts, compare the iCloud details with the open draft.
+Keep a private copy of the changes you want before cancelling and reopening
+the latest version. Retry an unconfirmed create from the same open form.
+If the event has moved or is missing after an ambiguous attempt, PorchBoard
+will only check the original destination. It never automatically repeats
+the create. Check Apple Calendar for moves or deletions before starting
+another create. Drafts are held in memory.
+Closing the page, losing household access or signing out clears them.

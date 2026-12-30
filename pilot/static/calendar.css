@@ -43,3 +43,13 @@ input[type=color] { width:6rem; padding:.25rem }
 #upcoming { display:flex; gap:.5rem; overflow:auto; padding:.25rem }
 #upcoming button { text-align:left; min-width:min(15rem,76vw); overflow-wrap:anywhere }
 #details { overflow-wrap:anywhere }
+#editorHeading { margin:0 0 .75rem; font:normal 1.65rem Georgia,serif }
+#options, #options label { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem }
+#options { gap:1.2rem }
+#options label { margin:0 }
+#options input { width:1.2rem; accent-color:var(--accent); margin:0 }
+#scope, #details { color:var(--muted); font-size:.95rem }
+#comparison:not(:empty) { padding:1rem; border-radius:10px; background:var(--soft); overflow-wrap:anywhere; margin:.7rem 0; white-space:pre-wrap }
+#remove { color:var(--danger) }
+dialog button { margin:.25rem .15rem .25rem 0 }
+dialog label, dialog input, dialog select { min-width:0; width:100% }
