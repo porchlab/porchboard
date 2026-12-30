@@ -267,3 +267,39 @@ def test_mixed_discovery_and_limits(tmp_path, monkeypatch):
         assert all(c["stale"] for c in result["calendars"])
         if phase == "mixed":
             assert {e["calendar"] for e in result["events"]} == {"Outdoors"}
+
+
+def test_missing_home_and_failed_resource_type_with_denied_grant(tmp_path, monkeypatch):
+    from fake_dav import multi, response
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if method == "REPORT" and phase == "bad":
+            return multi("<response xmlns='urn:other'/>")
+        if url.endswith("/home/") and phase != "bad":
+            rows = response(
+                "/home/blue/", "<d:resourcetype><c:calendar/></d:resourcetype>"
+            )
+            if phase == "denied":
+                rows += response(
+                    "/home/green/", "<d:current-user-privilege-set/>"
+                ).replace(
+                    "</d:response>",
+                    "<d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 503 Unavailable</d:status></d:propstat></d:response>",
+                )
+            return multi(rows)
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    for phase in ("bad", "missing", "denied"):
+        result = client.get(SCHEDULE).json
+        assert len(result["events"]) == (2 if phase == "denied" else 4)
+        assert (
+            sum(c["stale"] for c in result["calendars"])
+            == {"bad": 2, "missing": 1, "denied": 0}[phase]
+        )

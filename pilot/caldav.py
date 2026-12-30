@@ -97,7 +97,18 @@ def multistatus(data):
         raise Unavailable from None
     if root.tag != D + "multistatus" or root.find(D + "error") is not None:
         raise Unavailable
-    return root.findall(D + "response")
+    if (root.text or "").strip() or any(
+        child.tag not in {D + "response", D + "responsedescription"}
+        or (child.tail or "").strip()
+        for child in root
+    ):
+        raise Unavailable
+    rows = root.findall(D + "response")
+    if not rows and len(root):
+        raise Unavailable
+    if any(len(row.findall(D + "href")) != 1 for row in rows):
+        raise Unavailable
+    return rows
 
 
 def success(node):
@@ -199,6 +210,7 @@ class Client:
         if not rows:
             raise Unavailable
         found = {}
+        home_ok = False
         for row in rows:
             props = properties(row)
             kind = props.get(D + "resourcetype")
@@ -219,31 +231,6 @@ class Client:
                 for p in relevant
                 if len(parts := p.findtext(D + "status", "").split()) >= 2
             }
-            if codes & {"403", "404", "410"}:
-                self.denied.add(key)
-                found.pop(key, None)
-                if url.rstrip("/") == actual.rstrip("/"):
-                    raise Reconnect
-                continue
-            if key in self.denied:
-                continue
-            if kind is None or codes - {"200"}:
-                self.incomplete.add(key)
-                if url.rstrip("/") == actual.rstrip("/"):
-                    self.partial = True
-                continue
-            if kind.find(C + "calendar") is None:
-                self.denied.add(key)
-                continue
-            components = props.get(C + "supported-calendar-component-set")
-            if components is not None and not any(
-                c.get("name", "").upper() == "VEVENT"
-                for c in components.findall(C + "comp")
-            ):
-                self.denied.add(key)
-                continue
-            if key in found:
-                raise Unavailable
             permissions = props.get(D + "current-user-privilege-set")
             grants = (
                 set()
@@ -259,6 +246,40 @@ class Client:
                 bool(grants & {D + "all", D + "write"})
                 or {D + "write-content", D + "bind", D + "unbind"} <= grants
             )
+            if codes & {"403", "404", "410"}:
+                self.denied.add(key)
+                found.pop(key, None)
+                if url.rstrip("/") == actual.rstrip("/"):
+                    raise Reconnect
+                continue
+            if key in self.denied:
+                continue
+            if kind is None or codes - {"200"}:
+                if not readable:
+                    self.denied.add(key)
+                    found.pop(key, None)
+                    continue
+                self.incomplete.add(key)
+                if url.rstrip("/") == actual.rstrip("/"):
+                    self.partial = True
+                continue
+            if (
+                url.rstrip("/") == actual.rstrip("/")
+                and kind.find(D + "collection") is not None
+            ):
+                home_ok = True
+            if kind.find(C + "calendar") is None:
+                self.denied.add(key)
+                continue
+            components = props.get(C + "supported-calendar-component-set")
+            if components is not None and not any(
+                c.get("name", "").upper() == "VEVENT"
+                for c in components.findall(C + "comp")
+            ):
+                self.denied.add(key)
+                continue
+            if key in found:
+                raise Unavailable
             label = props.get(D + "displayname")
             title = label.text if label is not None else ""
             if not title or any(
@@ -266,4 +287,5 @@ class Client:
             ):
                 title = "Calendar " + key[:6]
             found[key] = Collection(key, url, title[:180], readable, writable)
+        self.partial |= not home_ok
         return account, found
