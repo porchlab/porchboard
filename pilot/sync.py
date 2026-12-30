@@ -217,8 +217,8 @@ def replace(source, days, objects, now):
             for day in days
             if overlaps(item, day)
         ]
-        if not rows:
-            continue
+        # A padded query may observe a rename just outside the rendered
+        # days. Retain its identity for conflicts without publishing it.
         db.execute(
             """INSERT INTO resources VALUES(?,?,?,?,?) ON CONFLICT(source,resource) DO UPDATE SET path=excluded.path""",
             (source, key, path, uid, etag),

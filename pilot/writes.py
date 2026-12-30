@@ -3,7 +3,7 @@
 import json
 import re
 import time
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
@@ -16,6 +16,15 @@ from . import caldav, household, sharing, sync
 from .ical import Resource, in_zone, new_event
 
 
+def time_basis(event, key):
+    value = event[key].dt
+    if not isinstance(value, datetime):
+        return "All day"
+    if value.tzinfo is None:
+        return "Floating time"
+    return str(event[key].params.get("TZID") or "UTC")
+
+
 def conflict(current=None):
     if current is None:
         return {
@@ -26,6 +35,11 @@ def conflict(current=None):
         "current": dict(
             **current.fields(current.master),
             series=current.series,
+            time_basis=[
+                time_basis(current.master, k)
+                for k in ("DTSTART", "DTEND")
+                if k in current.master
+            ],
             recurrence=current.recurrence_summary(),
             reason=current.reason,
         ),
@@ -171,6 +185,19 @@ def prepare(draft, zone, previous, uid):
 def same(actual, expected):
     if not actual or actual.uid != expected.uid or actual.reason:
         return False
+    for key in ("DTSTART", "DTEND"):
+        left, right = actual.master[key].dt, expected.master[key].dt
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, datetime):
+            if bool(left.tzinfo) != bool(right.tzinfo):
+                return False
+            if left.tzinfo and left.astimezone(UTC) != right.astimezone(UTC):
+                return False
+            if expected.series and time_basis(actual.master, key) != time_basis(
+                expected.master, key
+            ):
+                return False
     return actual.fields(actual.master) == expected.fields(
         expected.master
     ) and actual.master.get("RRULE") == expected.master.get("RRULE")

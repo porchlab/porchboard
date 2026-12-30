@@ -879,3 +879,49 @@ def test_reserved_escape_rename_is_comparison_only(board, deleting):
     )
     assert action(EVENTS, json=dict(old, resource=fresh["resource"])).status_code == 409
     assert not server.mutations
+
+
+def test_renamed_outside_range(board):
+    server, client, state = board
+    old = change(state)
+    files = server.files["green"]
+    del files["two.ics"]
+    files["other.ics"] = entry("two", "New day", "2026-04-01T09:30", 2)
+    assert len(client.get(SCHEDULE).json["events"]) == 3
+    result = client.put(EVENTS, json=old)
+    assert result.status_code == 409 and result.json["current"]["title"] == "New day"
+    assert not server.mutations
+
+
+def test_ambiguous_weekly_create_changed_to_floating(tmp_path, monkeypatch):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    assert (
+        manager.put("/api/settings", json=dict(timezone="America/New_York")).status_code
+        == 200
+    )
+    client = login(app, guest)
+    data = draft(client.get(SCHEDULE).json)
+    data["weekly"] = True
+
+    def lost(url, method, *args):
+        if server.mutations and method == "GET":
+            raise TimeoutError
+        result = server.exchange(url, method, *args)
+        if method == "PUT":
+            raise TimeoutError
+        return result
+
+    monkeypatch.setattr(caldav, "exchange", lost)
+    assert client.post(EVENTS, json=data).status_code == 503
+    monkeypatch.setattr(caldav, "exchange", server.exchange)
+    key = server.mutations[0][2]
+    _, raw = server.files["green"][key]
+    assert b";TZID=America/New_York" in raw
+    server.files["green"][key] = '"4"', raw.replace(b";TZID=America/New_York", b"")
+    result = client.post(EVENTS, json=data)
+    assert (
+        result.status_code == 409
+        and result.json["current"]["time_basis"] == ["Floating time"] * 2
+    )
+    assert len(server.mutations) == 1

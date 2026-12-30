@@ -10,6 +10,7 @@ function describe(event) {
   const stamp = value => event.all_day ? value.slice(0,10) : value.replace(/:00$/, '').replace('T',' ');
   return event.title + ' · ' + stamp(event.start) + ' – ' + stamp(event.end)
     + (event.all_day ? ' · All day' : '') + (event.series ? ' · '+(event.recurrence || 'Series') : '')
+    + (event.time_basis?.length && !event.all_day ? ' · Source time basis '+[...new Set(event.time_basis)].join(' / ') : '')
     + (event.reason ? ' · Read-only. '+event.reason : '');
 }
 
