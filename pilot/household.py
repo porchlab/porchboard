@@ -237,9 +237,24 @@ def install(app, directory, secure):
         from . import interval
 
         interval()
-        return {
-            "events": [],
-            "calendars": [
-                dict(id=s["id"], label=s["label"]) for s in sharing.shares().values()
-            ],
-        }
+        from . import caldav
+
+        g.db.execute("BEGIN")
+        row = sharing.provider()
+        selected = sharing.shares()
+        g.db.commit()
+        if not row or not selected:
+            return dict(events=[], calendars=[])
+        try:
+            _, found = sharing.discover(row)
+        except caldav.Unavailable:
+            found = {}
+        sharing.recheck(row["revision"])
+        visible = [
+            dict(id=key, label=s["label"])
+            for key, s in selected.items()
+            if key in found and found[key].readable
+        ]
+        return dict(
+            events=[], calendars=visible, attention=len(visible) != len(selected)
+        )

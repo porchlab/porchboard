@@ -187,7 +187,8 @@ async function load(date) {
     $('#role').textContent = settings.role || '';
     if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
     if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
-    $('#setup').textContent = settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
+    $('#setup').textContent = schedule.attention ? 'A calendar needs attention. A manager can check sharing in Household settings.'
+      : settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
       ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
       : 'No calendars shared yet. Ask a manager to set up your household.';
     $('#create').hidden = !settings.fictional;

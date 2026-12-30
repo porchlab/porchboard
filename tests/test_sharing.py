@@ -87,6 +87,7 @@ def test_connect_and_manage(tmp_path, monkeypatch, caplog):
     "redirect",
     [
         "http://caldav.icloud.com/",
+        "https://caldav.icloud.com:8443/",
         "https://caldav.icloud.com.example.invalid/",
         "https://evil@caldav.icloud.com/",
         "//example.invalid/path",
@@ -124,6 +125,11 @@ def test_browser_sharing(tmp_path, monkeypatch, page):
             .filter(has_text="Blue")
             .get_by_label("Allow household edits")
         ).to_be_disabled()
+        server.names["private"] = "Green"
+        page.locator("#discover").click()
+        duplicates = page.locator("#choices form strong").filter(has_text="Green")
+        expect(duplicates).to_have_count(2)
+        assert len(set(duplicates.all_text_contents())) == 2
         page.locator("#signout").click()
         expect(page.locator("#choices")).to_be_empty()
         assert "Private" not in page.locator("#choices").text_content()
@@ -143,3 +149,18 @@ def test_disconnect_removes_shares_even_when_key_is_unavailable(tmp_path, monkey
     )
     assert not login(app, guest).get(SCHEDULE).json["calendars"]
     assert not client.post(ENDPOINT, json=LOGIN).json["shared"]
+
+
+def test_live_access_and_default_tls_port(tmp_path, monkeypatch):
+    server, app, owner, guest = setup(tmp_path, monkeypatch)
+    server.redirect = "https://p12-caldav.icloud.com:443/root/"
+    client = login(app, owner)
+    state = client.post(ENDPOINT, json=LOGIN).json
+    selected = share(client, state, "Green", "Garden").json
+    member = login(app, guest)
+    assert member.get(SCHEDULE).json["calendars"]
+    server.access["green"] = "denied"
+    assert not member.get(SCHEDULE).json["calendars"]
+    del server.access["green"]
+    assert not member.get(SCHEDULE).json["calendars"]
+    assert client.get(ENDPOINT).json["shared"] == selected["shared"]

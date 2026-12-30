@@ -31,11 +31,14 @@ export function sharing(api, button, changed) {
       selected.delete(calendar.id);
       const row = document.createElement('form');
       const heading = document.createElement('strong');
-      heading.textContent = calendar.title+' · '+(!calendar.readable ? 'Unavailable' : calendar.writable ? 'Can edit' : 'Read-only');
+      const duplicate = value.calendars.some(c => c.id !== calendar.id && c.title.trim().toLowerCase() === calendar.title.trim().toLowerCase());
+      const suffix = duplicate ? ' · '+calendar.id.slice(0,10) : '';
+      heading.textContent = calendar.title+suffix+' · '+(!calendar.readable ? 'Unavailable' : calendar.writable ? 'Can edit' : 'Read-only');
       row.append(heading);
+      if (duplicate) row.append(' Same name. Rename one in Apple Calendar and list again if unsure.');
       if (calendar.readable) {
         const name = document.createElement('input');
-        name.value = share?.label || calendar.title.slice(0,80);
+        name.value = share?.label || calendar.title.slice(0,80-suffix.length)+suffix;
         name.maxLength = 80;
         name.required = true;
         const label = document.createElement('label');

@@ -32,18 +32,21 @@ def target(base, href):
         raise Unavailable
     try:
         parts = urlsplit(urljoin(base, href))
+        port = parts.port
     except ValueError:
         raise Unavailable from None
     if (
         parts.scheme != "https"
-        or not re.fullmatch(r"(?:p[0-9]+-)?caldav\.icloud\.com", parts.netloc.lower())
+        or parts.username is not None
+        or port not in (None, 443)
+        or not re.fullmatch(r"(?:p[0-9]+-)?caldav\.icloud\.com", parts.hostname or "")
         or parts.query
         or parts.fragment
         or not parts.path.startswith("/")
         or parts.path.startswith("//")
     ):
         raise Unavailable
-    return "https://" + parts.netloc.lower() + parts.path
+    return "https://" + parts.hostname + parts.path
 
 
 def exchange(url, method, headers, body, timeout):
