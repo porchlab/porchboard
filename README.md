@@ -175,6 +175,20 @@ zone even while browsing another month. **Refresh** checks live permissions
 and requests the visible and upcoming ranges from selected calendars. Times
 beside **Last synced** use the browser's local zone.
 
+On a phone the calendar opens in Agenda. Switch views with **View**.
+In Month, the number beside a date counts matching appointments. Choose a
+date to open the full schedule, including overlaps. Use **Today** to jump
+back. On a keyboard, Tab to a date and use the arrow keys, Home or End
+within the displayed period. Enter opens that day. Escape cancels a draft.
+**Dark mode** starts with the device preference and can be changed for the
+current page.
+
+Check the destination and member under **Calendar** before saving. Member
+filters change what you see, never who can read the event. The form scrolls
+when space is limited. A successful edit opens Agenda for the affected day.
+For a weekly series, changing the first date takes you to the new first
+occurrence. Other edits return to the occurrence you opened.
+
 Complete responses replace the corresponding days per calendar. PorchBoard
 uses collection, resource, UID, recurrence identity and ETag to reconcile
 changes. The server stores mapped events and sync times in the private household
