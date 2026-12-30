@@ -1,10 +1,13 @@
 """CalDAV stores a series and all its overrides in one resource (RFC 5545)."""
 
 import re
+from copy import deepcopy
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import recurring_ical_events
+from dateutil.rrule import rrulestr
+from dateutil.tz import datetime_exists
 from icalendar import Calendar
 from icalendar.parser import Contentline
 
@@ -186,6 +189,41 @@ def period_ends(master, raw_periods):
     return ends
 
 
+def expansion_calendar(calendar, overrides, stop):
+    """Normalize library edge cases on a copy, leaving provider bytes intact."""
+    prepared = deepcopy(calendar)
+    for event in prepared.walk("VEVENT"):
+        if "RECURRENCE-ID" in event:
+            continue
+        if overrides and "EXDATE" in event:
+            exclusions = event.pop("EXDATE")
+            for group in exclusions if isinstance(exclusions, list) else [exclusions]:
+                group.dts[:] = [item for item in group.dts if item.dt not in overrides]
+                if group.dts:
+                    event.add("EXDATE", group, encode=False)
+        rule = event.get("RRULE")
+        if not rule or not isinstance(event.start, datetime) or not event.start.tzinfo:
+            continue
+        # dateutil includes nonexistent wall times. Remove them and extend a
+        # finite COUNT by the skipped slots through this query's end only.
+        count = rule.get("COUNT", [None])[0]
+        raw = deepcopy(rule)
+        raw.pop("COUNT", None)
+        valid = skipped = 0
+        for slot in rrulestr(raw.to_ical().decode(), dtstart=event.start):
+            if slot >= stop or count is not None and valid >= count:
+                break
+            if datetime_exists(slot):
+                valid += 1
+            else:
+                skipped += 1
+                if slot not in overrides:
+                    event.add("EXDATE", slot)
+        if count is not None and skipped:
+            rule["COUNT"] = [count + skipped]
+    return prepared
+
+
 class Resource:
     def __init__(self, raw, source, href, version, timezone):
         self.raw = raw.encode() if isinstance(raw, str) else raw
@@ -238,6 +276,12 @@ class Resource:
             self.reason = "Manage cancellations, scheduling and series exceptions in Apple Calendar."
         else:
             self.reason = unsafe(self.master, self.zone)
+            if (
+                self.series
+                and not self.reason
+                and datetime.now(self.zone).year + 1 - self.master.start.year > 120
+            ):
+                self.reason = "This series starts outside the supported editing range."
 
     def fields(self, e):
         return dict(
@@ -274,7 +318,8 @@ class Resource:
                 lower = min(lower, wall(begin, self.zone).replace(tzinfo=self.zone))
         if start.year - lower.year > 120:
             raise ValueError("Period outside supported limits")
-        for e in recurring_ical_events.of(self.calendar).between(lower, end):
+        prepared = expansion_calendar(self.calendar, overrides, end)
+        for e in recurring_ical_events.of(prepared).between(lower, end):
             if str(e.get("STATUS", "")).upper() == "CANCELLED":
                 continue
             original = e.get("RECURRENCE-ID")

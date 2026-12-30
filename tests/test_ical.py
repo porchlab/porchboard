@@ -269,3 +269,27 @@ def test_unsafe_resource_edges():
         read(raw).rewrite(
             "Too early", datetime(1900, 1, 1, 9), datetime(1900, 1, 1, 10)
         )
+
+
+def test_nonexistent_slot_and_detached_exclusion():
+    raw = fixture("weekly")
+    gap = (
+        raw.split(b"EXDATE")[0]
+        .replace(b"T090000", b"T023000")
+        .replace(b"T100000", b"T033000")
+        .replace(b"COUNT=6", b"COUNT=3")
+        + b"END:VEVENT\nEND:VCALENDAR\n"
+    )
+    series = read(gap)
+    for _ in range(2):
+        assert [
+            row["start"][:10]
+            for row in series.between(date(2026, 3, 1), date(2026, 4, 1))
+        ] == ["2026-03-01", "2026-03-15", "2026-03-22"]
+    moved = read(raw.replace(b"20260315T090000", b"20260315T090000,20260322T090000"))
+    (row,) = moved.between(date(2026, 3, 22), date(2026, 3, 25))
+    assert row["start"].startswith("2026-03-23") and row["recurrence_id"].startswith(
+        "2026-03-22"
+    )
+    old = gap.replace(b"20260301T", f"{datetime.now().year - 120}0301T".encode())
+    assert read(old).reason
