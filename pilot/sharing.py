@@ -84,13 +84,13 @@ def reconcile_ids(client, identity, found, row):
 
     recheck(row["revision"], write=True, observation=(row, missing_selections()))
     with g.db:
-        g.db.execute(
-            "UPDATE provider SET canonical=? WHERE canonical IS NULL", (identity,)
-        )
-        if not client.partial:
+        # Calendar listing completeness is independent of the verified
+        # principal and home links. Merge under the same revision lock.
+        if client.identity:
+            client.known_lookups.update(json.loads(provider()["lookups"]))
             g.db.execute(
-                "UPDATE provider SET lookups=? WHERE attempt=?",
-                (json.dumps(sorted(client.known_lookups)), row["attempt"]),
+                "UPDATE provider SET canonical=?,lookups=?",
+                (identity, json.dumps(sorted(client.known_lookups))),
             )
         selected = {
             r["id"]: r["canonical"]
@@ -124,12 +124,14 @@ def discover(row):
     except caldav.Reconnect:
         raise
     except caldav.Unavailable:
-        if not client.denied_paths:
+        if not client.denied_paths and not client.identity:
             raise
         # Even an interrupted lookup can carry a named revocation.
         client.partial = True
         client.raw_paths = {}
-        identity = row["canonical"] or row["account"]
+        identity = client.identity or row["canonical"] or row["account"]
+        if client.identity:
+            client.known_lookups.update(map(household.digest, client.lookup_paths))
         client.apply_paths(identity)
         result = identity, {}
     _, collections = reconcile_ids(client, *result, row)

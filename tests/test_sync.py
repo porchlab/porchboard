@@ -1299,3 +1299,46 @@ def test_http_removals_and_principal_diagnostic(tmp_path, monkeypatch, stage):
         2 if stage == "legacy" or stage.endswith("envelope") else 0
     )
     assert result["attention"]
+
+
+@pytest.mark.parametrize("mode", ["report", "partial", "failed"])
+def test_report_envelope_and_interrupted_listing(tmp_path, monkeypatch, mode):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    db = household.connect(app.config["DATABASE"])
+    with db:
+        db.execute("UPDATE provider SET lookups='[]'")
+    db.close()
+
+    def wrapped(url, method, *args):
+        if mode == "report" and method == "REPORT" and url.endswith("/green/"):
+            return multi("<d:error><d:permission-denied/></d:error>")
+        if block and url.endswith("/root/"):
+            return (
+                403,
+                {},
+                b'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/home/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>',
+            )
+        if url.endswith("/home/") and mode != "report":
+            if mode == "failed":
+                return 503, {}, b""
+            status, headers, data = server.exchange(url, method, *args)
+            return status, {"content-range": "bytes 0-100/200"}, data
+        return server.exchange(url, method, *args)
+
+    block = False
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    result = client.get(SCHEDULE).json
+    if mode == "report":
+        assert len(result["events"]) == 2 and result["attention"]
+        assert all(e["calendar"] == "School" for e in result["events"])
+    else:
+        assert len(result["events"]) == 4
+        block = True
+        result = client.get(SCHEDULE).json
+        assert not result["events"] and result["reconnect"]

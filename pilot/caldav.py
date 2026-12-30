@@ -188,11 +188,13 @@ def multistatus(data, discovery=None, *, report_url=None, lookup=None):
     if root.tag != D + "multistatus":
         raise Unavailable
     rows = root.findall(D + "response")
+    errors = root.findall(D + "error")
+    if error_condition(errors, scoped=True) == "denied":
+        if report_url:
+            raise ReadDenied
+        raise Reconnect
     if discovery or lookup:
         client, url = discovery or (lookup[2], lookup[0])
-        errors = root.findall(D + "error")
-        if error_condition(errors, scoped=True) == "denied":
-            raise Reconnect
         for error in errors:
             client.note_paths(error, url)
     if lookup:
@@ -294,7 +296,7 @@ class Client:
         self.incomplete = set()
         self.denied = set()
         self.denied_paths = set()
-        self.legacy_account = None
+        self.legacy_account = self.identity = None
         self.lookup_paths = set()
         self.known_lookups = set()
         self.partial = False
@@ -423,7 +425,7 @@ class Client:
         path = urlsplit(principal).path.rstrip("/")
         if not path:
             raise Unavailable
-        account = digest(path)
+        account = self.identity = digest(path)
         self.apply_paths(account)
         if urlsplit(home).path.rstrip("/") + "/" in self.denied_paths:
             raise Reconnect
@@ -598,5 +600,5 @@ class Client:
         self.partial |= not home_ok
         for key in self.incomplete | self.denied:
             found.pop(key, None)
-        self.known_lookups = {digest(path) for path in self.lookup_paths}
+        self.known_lookups.update(map(digest, self.lookup_paths))
         return account, found
