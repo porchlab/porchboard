@@ -321,3 +321,35 @@ def test_explicit_date_after_gap_and_fixed_offset(monkeypatch):
         assert read(raw + b"END:VEVENT\nEND:VCALENDAR\n").between(
             date(2026, 3, 1), date(2026, 4, 1)
         )
+
+
+def test_gap_identity():
+    base = (
+        fixture("weekly")
+        .split(b"EXDATE")[0]
+        .replace(b"T090000", b"T023000")
+        .replace(b"T100000", b"T033000")
+        .replace(b"COUNT=6", b"COUNT=3")
+    )
+    shifted = (
+        base
+        + b"""END:VEVENT
+BEGIN:VEVENT
+UID:garden@example.invalid
+RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20260301T023000
+DTSTART;TZID=America/New_York:20260302T023000
+DTEND;TZID=America/New_York:20260302T033000
+END:VEVENT
+END:VCALENDAR
+"""
+    )
+    rows = read(shifted).between(date(2026, 3, 1), date(2026, 4, 1))
+    assert [r["start"][:10] for r in rows] == ["2026-03-02", "2026-03-16", "2026-03-23"]
+    explicit = (
+        base.split(b"RRULE")[0]
+        .replace(b"20260301T", b"20260308T")
+        .replace(b"T033000", b"T043000")
+        + b"END:VEVENT\nEND:VCALENDAR\n"
+    )
+    (row,) = read(explicit).between(date(2026, 3, 8), date(2026, 3, 9))
+    assert row["start"] == "2026-03-08T03:30:00" and row["end"] == "2026-03-08T04:30:00"

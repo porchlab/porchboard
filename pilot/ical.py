@@ -16,7 +16,7 @@ def wall(value, zone):
     if not isinstance(value, datetime):
         return datetime.combine(value, time.min)
     if value.tzinfo:
-        return value.astimezone(zone).replace(tzinfo=None)
+        return value.astimezone(UTC).astimezone(zone).replace(tzinfo=None)
     return value
 
 
@@ -64,6 +64,8 @@ def unsafe(event, zone):
             if shown.second or shown.microsecond:
                 return "This event needs seconds precision."
             if value.dt.tzinfo:
+                if not datetime_exists(value.dt):
+                    return "Manage clock changes in Apple Calendar."
                 try:
                     in_zone(shown, zone)
                 except ValueError:
@@ -221,7 +223,7 @@ def expansion_calendar(calendar, overrides, stop):
         for slot in rrulestr(raw.to_ical().decode(), dtstart=event.start):
             if slot >= stop or valid >= count:
                 break
-            if datetime_exists(slot):
+            if slot == event.start or datetime_exists(slot):
                 valid += 1
             else:
                 skipped += 1
@@ -317,6 +319,16 @@ class Resource:
             == "THISANDFUTURE"
         )
         master = self.master
+        dates = master.get("RDATE", [])
+        explicit = {
+            item.dt
+            for group in (dates if isinstance(dates, list) else [dates])
+            for item in group.dts
+            if not isinstance(item.dt, tuple)
+        }
+        explicit.update(self.periods)
+        explicit.update(overrides)
+        explicit.add(master.start)
         # Search back to the start of any long period still active at the boundary.
         lower = start - timedelta(days=1) if first > date.min else start
         for begin, finish in self.periods.items():
@@ -330,13 +342,16 @@ class Resource:
                 continue
             # Never synthesize an EXDATE for a nonexistent wall time. It can
             # alias a valid, independently supplied RDATE in UTC.
+            original = e.get("RECURRENCE-ID")
             if (
-                isinstance(e.start, datetime)
-                and e.start.tzinfo
-                and not datetime_exists(e.start)
+                original
+                and "RRULE" in master
+                and original.dt not in explicit
+                and isinstance(original.dt, datetime)
+                and original.dt.tzinfo
+                and not datetime_exists(original.dt)
             ):
                 continue
-            original = e.get("RECURRENCE-ID")
             finish = e.end
             template = master
             if original:
