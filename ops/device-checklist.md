@@ -42,9 +42,15 @@ the checkout. Each of its 51 cases starts as Pending.
    lag separately. For Apple changes, put the elapsed seconds until the
    change was independently observed through CalDAV in `caldav_visible_s`
    if available. Keep the original end-to-end timings. If the whole trip
-   took at most 60 seconds the browser met the bound. A later observation
-   of readability alone cannot prove the exact start. Mark a longer trip
-   **Unverified** unless provider timing establishes a pass or failure.
+   took at most 60 seconds the browser met the bound. Otherwise, for
+   each receiver subtract the observed CalDAV visibility time from its
+   elapsed time. If this difference exceeds 60 seconds, mark **Fail**.
+   For example, a provider read at 10 seconds and a browser change at 80
+   seconds prove a delay of at least 70 seconds. If the difference is
+   60 seconds or less, a late provider observation alone cannot prove a
+   pass. Mark
+   the longer trip **Unverified** unless a known start establishes the
+   result. Use the same stopwatch origin for both readings.
    Never copy credentials, provider URLs or response bodies into a sheet.
 3. Use Pass, Fail, Unverified or N/A for browser targets. Reserve N/A for
    local actions and checks outside the online target. Measure wake and
@@ -84,9 +90,19 @@ the checkout. Each of its 51 cases starts as Pending.
   Verify its label, date and absence of mutation controls on both browsers,
   including after reopening and filtering. Confirm it is absent from new
   event destinations and unchanged in Apple Calendar. Change an item on
-  the unselected calendar in Apple Calendar. Verify it remains visible
-  only there and never appears in either browser's schedule, dashboard
-  or destination list.
+  the unselected calendar in Apple Calendar. Confirm the new version via
+  a fresh provider read in a separate authorized calendar client, outside
+  PorchBoard. Never select the hidden source in the pilot. If confirmation
+  is unavailable, leave the privacy result Pending. Next add an invented marker on the
+  selected writable calendar in Apple Calendar in the same date range.
+  In **each** browser,
+  wait for the marker to appear automatically and check that every
+  selected source has a newer successful sync with no stale or incomplete
+  warning. Record the marker's timing and count on a separate copy of P4.
+  Only then score P5 and P6. The hidden event must be absent from Agenda,
+  Week, Month and upcoming events, and its calendar absent from the
+  destination list. Any exposure, even transient, is a failure. Delete
+  only the approved marker and verify its removal on all three clients.
 - [ ] **C** — Open the same version in both browsers. Save the computer
   edit first. Submit a different stale phone draft. Check the conflict,
   preserved draft, winner on every client and no duplicate. Discard the
