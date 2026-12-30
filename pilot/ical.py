@@ -500,7 +500,8 @@ class Resource:
             if str(template.get("STATUS", "")).upper() == "CANCELLED":
                 continue
             key = identity(slot)
-            finish = begin + (template.end - template.start)
+            span = template.end - template.start
+            finish = begin + span if span else begin
             if key in self.periods and template is master:
                 finish = self.periods[key]
             elif (
