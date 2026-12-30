@@ -329,6 +329,9 @@ class Client:
 
     def apply_paths(self, account):
         for path in self.denied_paths:
+            # The initial lookup can fail before we learn the principal URL.
+            if digest(path.rstrip("/")) == account:
+                raise Reconnect
             self.denied.add(digest(account + "\n" + path))
             self.denied.add(
                 digest(account + "\n" + path.rstrip("/").rpartition("/")[0] + "/")

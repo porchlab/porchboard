@@ -1236,7 +1236,9 @@ def test_early_scoped_denial_and_removal(tmp_path, monkeypatch, stage):
         assert client.get(SCHEDULE).json["reconnect"]
 
 
-@pytest.mark.parametrize("stage", ["root", "principal", "home", "named", "legacy"])
+@pytest.mark.parametrize(
+    "stage", ["root", "principal", "home", "named", "legacy", "stored"]
+)
 def test_http_removals_and_principal_diagnostic(tmp_path, monkeypatch, stage):
     from pilot import caldav
 
@@ -1255,7 +1257,7 @@ def test_http_removals_and_principal_diagnostic(tmp_path, monkeypatch, stage):
         if url.endswith("/root/"):
             path = "/home/green/" if stage == "legacy" else server.principal
             error = f'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>{path}</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>'.encode()
-            if stage == "legacy":
+            if stage in ("legacy", "stored"):
                 return 403, {}, error
             if stage == "named":
                 code, headers, data = server.exchange(url, method, *args)
