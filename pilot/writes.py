@@ -96,7 +96,7 @@ def locate(draft, calendar, creating):
             calendar.url + leaf,
             household.digest(leaf),
             receipt["uid"],
-            bool(receipt["confirmed"]),
+            bool(receipt["confirmed"] or receipt["dispatched"]),
         )
     item = g.db.execute(
         "SELECT * FROM resources WHERE source=? AND resource=? AND uid=?",
@@ -189,7 +189,7 @@ def remember(draft, url, resource):
 
 
 def send(client, calendar, draft, zone, location, previous, candidate):
-    url, key, uid, confirmed = location
+    url, key, uid, already_sent = location
     creating = request.method == "POST"
     deleting = request.method == "DELETE"
     if creating and previous:
@@ -197,8 +197,10 @@ def send(client, calendar, draft, zone, location, previous, candidate):
             return conflict(previous)
         remember(draft, url, previous)
         return {"ok": True, "reconciled": True}
-    if confirmed:
-        return conflict()
+    if already_sent:
+        return {
+            "error": "This submission was already attempted. Check Apple Calendar for a move or deletion before creating another event. Nothing was resent."
+        }, 409
     if time.time() >= g.expires:
         abort(401)
     headers = {"If-None-Match": "*"} if creating else {"If-Match": draft["version"]}
@@ -216,6 +218,11 @@ def send(client, calendar, draft, zone, location, previous, candidate):
     except caldav.Unavailable:
         code = None  # Ambiguous delivery. Read back, never send a second mutation here.
     if code == 403:
+        if creating:
+            g.db.execute(
+                "UPDATE submissions SET dispatched=0 WHERE uid=? AND confirmed=0",
+                (uid,),
+            )
         return {"error": "iCloud denied this change. Check calendar permissions."}, 403
     if code in (404, 410):
         forget(calendar.id, key)
@@ -364,6 +371,27 @@ def mutate():
             )
         except (KeyError, TypeError, ValueError, OverflowError):
             abort(400)
+        if creating and not previous and not location[3]:
+            # Claim a single dispatch durably. A missing object on retry
+            # could have moved to an unshared collection. Never replay it.
+            g.db.execute("UPDATE submissions SET dispatched=1 WHERE uid=?", (uid,))
+            g.db.commit()
+            sharing.recheck(row["revision"], write=True, expected_zone=zone.key)
+            current = g.db.execute(
+                "SELECT blocked,applied FROM shared WHERE id=?", (source,)
+            ).fetchone()
+            if current["blocked"] or sharing.denied_lookup(client, row):
+                abort(403)
+            if current["applied"] > row["attempt"]:
+                g.db.execute(
+                    "UPDATE submissions SET dispatched=0 WHERE uid=? AND confirmed=0",
+                    (uid,),
+                )
+                return {"error": "Calendar refreshed. Retry your draft."}, 409
+            if g.db.execute(
+                "SELECT confirmed FROM submissions WHERE uid=?", (uid,)
+            ).fetchone()[0]:
+                return conflict()
         barrier = sharing.reserve()
         g.db.execute(
             "UPDATE shared SET applied=? WHERE id=?", (barrier["attempt"], source)

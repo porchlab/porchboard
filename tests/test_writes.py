@@ -697,3 +697,50 @@ def test_changed_create_cannot_be_replayed_after_delete(board, monkeypatch, obse
     del server.files["green"][server.mutations[0][2]]
     assert client.post(EVENTS, json=data).status_code == 409
     assert len(server.mutations) == 1
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_ambiguous_create_moved_before_retry(board, monkeypatch, partial):
+    from pilot import household
+
+    server, client, state = board
+    data = draft(state)
+
+    def lost(url, method, *args):
+        if server.mutations and method == "GET":
+            raise TimeoutError
+        result = server.exchange(url, method, *args)
+        if method == "PUT":
+            raise TimeoutError
+        return result
+
+    monkeypatch.setattr(caldav, "exchange", lost)
+    assert client.post(EVENTS, json=data).status_code == 503
+    name = server.mutations[0][2]
+    dest = "blue" if partial else "private"
+    server.files[dest][name] = server.files["green"].pop(name)
+    monkeypatch.setattr(caldav, "exchange", server.exchange)
+    if partial:
+        count = 0
+
+        def interrupted(url, method, *args):
+            nonlocal count
+            if method == "REPORT" and url.endswith("/blue/"):
+                count += 1
+                if count == 2:
+                    raise TimeoutError
+            return server.exchange(url, method, *args)
+
+        monkeypatch.setattr(caldav, "exchange", interrupted)
+        result = client.get(SCHEDULE + "&today=2026-07-01").json
+        assert count == 2 and all(e["title"] != data["title"] for e in result["events"])
+        db = household.connect(client.application.config["DATABASE"])
+        assert db.execute("SELECT confirmed FROM submissions").fetchone()[0] == 1
+        db.close()
+        del server.files[dest][name]
+    response = client.post(EVENTS, json=data)
+    assert (
+        response.status_code == 409 and "Nothing was resent" in response.json["error"]
+    )
+    assert len(server.mutations) == 1
+    assert not any("/private/" in url for _, url in server.calls)

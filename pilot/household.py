@@ -72,6 +72,11 @@ MIGRATIONS = [
     INSERT INTO submissions SELECT * FROM selected_submissions;
     DROP TABLE selected_submissions;
     """,
+    """
+    ALTER TABLE submissions ADD COLUMN dispatched INTEGER NOT NULL DEFAULT 0;
+    -- Existing receipts may have been sent before an interrupted restart.
+    UPDATE submissions SET dispatched=1;
+    """,
 ]
 
 

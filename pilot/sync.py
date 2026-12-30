@@ -96,9 +96,8 @@ def report(client, calendar, start, stop):
         yield household.digest(leaf), urlsplit(url).path, etag, raw
 
 
-def fetch(client, calendar, windows, zone):
+def fetch(client, calendar, windows, zone, uids):
     objects = {}
-    uids = set()
     failed = False
     for start, stop in windows:
         try:
@@ -134,9 +133,10 @@ def refresh(row, selected, windows, zone):
         return None, {}, dict.fromkeys(selected, ("reconnect", {}))
     except Unavailable:
         return None, {}, dict.fromkeys(selected, ("stale", {}))
+    observed = {key: set() for key in selected}
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {
-            key: pool.submit(fetch, client, found[key], windows, zone)
+            key: pool.submit(fetch, client, found[key], windows, zone, observed[key])
             for key in selected
             if key in found and found[key].readable
         }
@@ -150,6 +150,13 @@ def refresh(row, selected, windows, zone):
                 results[key] = ("stale", {})
             else:
                 results[key] = ("denied", {})
+    # A validated object establishes delivery even if the next window
+    # fails or a newer refresh makes this snapshot obsolete.
+    if g.db.execute("SELECT 1 FROM submissions WHERE confirmed=0 LIMIT 1").fetchone():
+        with g.db:
+            for uids in observed.values():
+                for uid in uids:
+                    observe_uid(uid)
     return client, found, results
 
 
@@ -183,7 +190,6 @@ def replace(source, days, objects, now):
     }
     obsolete = old - objects.keys()
     for key, (path, etag, _, uid, _) in objects.items():
-        observe_uid(uid)
         obsolete.update(
             r[0]
             for r in db.execute(

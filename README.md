@@ -219,6 +219,8 @@ Delete requires explicit confirmation and a successful provider response.
 If a change conflicts, compare the iCloud details with the open draft.
 Keep a private copy of the changes you want before cancelling and reopening
 the latest version. Retry an unconfirmed create from the same open form.
-If the event has moved, is missing or the outcome is uncertain, check
-Apple Calendar before starting another create. Drafts are held in memory.
+If the event has moved or is missing after an ambiguous attempt, PorchBoard
+will only check the original destination. It never automatically repeats
+the create. Check Apple Calendar for moves or deletions before starting
+another create. Drafts are held in memory.
 Closing the page, losing household access or signing out clears them.
