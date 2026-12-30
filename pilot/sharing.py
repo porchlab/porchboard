@@ -82,17 +82,16 @@ def reconcile_ids(client, identity, found, row):
             for r in g.db.execute("SELECT id,canonical FROM shared")
         }
         for key, path in client.raw_paths.items():
-            previous = household.digest(row["account"] + "\n" + path)
-            if (
-                previous in selected
-                and selected[previous] is None
-                and key not in selected
-                and key not in selected.values()
-            ):
-                g.db.execute(
-                    "UPDATE shared SET canonical=? WHERE id=?", (key, previous)
-                )
-                selected[previous] = key
+            if key in selected or key in selected.values():
+                continue
+            for address in (path, caldav.canonical_path(path)):
+                previous = household.digest(row["account"] + "\n" + address)
+                if previous in selected and selected[previous] is None:
+                    g.db.execute(
+                        "UPDATE shared SET canonical=? WHERE id=?", (key, previous)
+                    )
+                    selected[previous] = key
+                    break
         aliases = {canonical: old for old, canonical in selected.items() if canonical}
     for canonical, old in aliases.items():
         if canonical in found:

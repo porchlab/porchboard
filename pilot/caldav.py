@@ -385,7 +385,9 @@ class Client:
             # Failure to inspect an optional property need not deny access.
             # A missing DAV:read grant explicitly named in any diagnostic does.
             missing_read = False
+            named_read = False
             for path in missing_read_paths(row, actual):
+                named_read |= path is not None
                 if path == "":
                     self.partial = True
                 elif path is None:
@@ -400,7 +402,8 @@ class Client:
             )
             read_denied = (
                 missing_read
-                or bool(codes & {"401", "403"})
+                or "401" in codes
+                or ("403" in codes and (not named_read or condition == "denied"))
                 or any(
                     not rights.intersection({D + "read", D + "all"})
                     for rights in grants

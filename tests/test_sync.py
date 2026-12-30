@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+import pytest
 from fake_dav import ENDPOINT, LOGIN, SCHEDULE, setup, share
 from test_access import login
 
@@ -716,7 +717,8 @@ def test_event_denial_in_partial_listing_and_type_404(tmp_path, monkeypatch):
     )
 
 
-def test_upgrade_from_encoded_principal_and_collection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_path", ["/home/%67reen/", "/home/green/"])
+def test_upgrade_from_encoded_principal_and_collection(tmp_path, monkeypatch, old_path):
     import json
 
     from cryptography.fernet import Fernet
@@ -733,7 +735,7 @@ def test_upgrade_from_encoded_principal_and_collection(tmp_path, monkeypatch):
     (tmp_path / "provider.key").chmod(0o600)
     db = household.connect(path)
     principal = household.digest("/%3123/principal")
-    selection = household.digest(principal + "\n/home/%67reen/")
+    selection = household.digest(principal + "\n" + old_path)
     guest = household.invite(db, "guest", "member")
     with db:
         db.execute(
@@ -781,3 +783,27 @@ def test_later_window_denial_overrides_first_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(caldav, "exchange", wrapped)
     events = client.get(query).json["events"]
     assert len(events) == 2 and all(e["calendar"] == "School" for e in events)
+
+
+def test_home_forbidden_for_specific_calendar(tmp_path, monkeypatch):
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            return multi(
+                "<d:response><d:href>/home/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status><d:error><d:need-privileges><d:resource><d:href>/home/green/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:response>"
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == 2 and all(
+        e["calendar"] == "School" for e in result["events"]
+    )
+    assert result["calendars"][0]["stale"]
