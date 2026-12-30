@@ -276,12 +276,17 @@ def schedule():
     attention = reconnect = False
     with db:
         for key, share in selected.items():
-            if not db.execute(
-                "UPDATE shared SET applied=? WHERE id=? AND applied<?",
-                (row["attempt"], key, row["attempt"]),
-            ).rowcount:
-                abort(409)
             state, objects = results[key]
+            # A timeout is not an authoritative access decision. It must
+            # neither advance the sequence nor mask an earlier denial.
+            if (
+                state != "stale"
+                and not db.execute(
+                    "UPDATE shared SET applied=? WHERE id=? AND applied<?",
+                    (row["attempt"], key, row["attempt"]),
+                ).rowcount
+            ):
+                state = "stale"
             blocked = db.execute(
                 "SELECT blocked FROM shared WHERE id=?", (key,)
             ).fetchone()[0]

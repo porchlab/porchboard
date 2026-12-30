@@ -908,3 +908,59 @@ def test_mixed_named_and_unnamed_denial(tmp_path, monkeypatch):
     assert len(member.get(SCHEDULE).json["events"]) == 2
     mixed = True
     assert not member.get(SCHEDULE).json["events"]
+
+
+def test_delayed_denial_after_later_outage(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    member = login(app, guest)
+    manager = login(app, owner)
+    assert len(member.get(SCHEDULE).json["events"]) == 4
+    waiting, release = Event(), Event()
+    server.access["green"] = "denied"
+
+    def wrapped(url, method, *args):
+        if waiting.is_set():
+            return 503, {}, b""
+        if url.endswith("/home/"):
+            waiting.set()
+            assert release.wait(5)
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(manager.get, ENDPOINT + "?discover=1")
+        assert waiting.wait(5)
+        assert len(member.get(SCHEDULE).json["events"]) == 4
+        release.set()
+        assert pending.result().status_code == 200
+    events = member.get(SCHEDULE).json["events"]
+    assert len(events) == 2 and all(e["calendar"] == "School" for e in events)
+
+
+def test_reconnect_after_discovery_purge(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from fake_dav import ACCOUNT
+    from playwright.sync_api import expect
+
+    server, app, owner, _ = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        expect(page.locator(".event")).to_have_count(4)
+        page.locator("summary").click()
+        server.password = "fake-" * 3 + "only"
+        page.locator("#discover").click()
+        expect(page.locator("#providerStatus")).to_contain_text("Reconnect")
+        expect(page.locator(".event")).to_have_count(0)
+        expect(page.locator("#upcoming button")).to_have_count(0)
+        page.locator("#appleId").fill(ACCOUNT)
+        page.locator("#appPassword").fill(server.password)
+        page.locator("#connectButton").click()
+        expect(page.locator(".event")).to_have_count(4)

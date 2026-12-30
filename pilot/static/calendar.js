@@ -50,7 +50,7 @@ async function requestJSON(path, method, body, session, signal, order) {
   const value = await response.json();
   // A panel can close while the server is still changing sharing.
   if (session === sessionVersion && path.startsWith('connection') &&
-      (response.status === 409 || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision)))) {
+      ([409,424].includes(response.status) || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision)))) {
     invalidateSchedule();
     void load(focus);
   }

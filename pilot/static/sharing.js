@@ -109,10 +109,15 @@ export function sharing(api, button, people) {
       if (error.status === 424) {
         login.reset();
         list.replaceChildren();
-        if (snapshot) render({...snapshot,calendars:[]});
+        if (!path && method === 'GET') {
+          notice.textContent = 'Check sharing before reconnecting.';
+          return;
+        }
+        await run();
+        if (sequence === token+1) notice.textContent = 'Reconnect with a fresh app-specific password.';
+        return;
       }
-      notice.textContent = error.status === 424 ? 'Reconnect with a fresh app-specific password.'
-        : error.status === 400 ? 'Check the account, app-specific password format or display name.'
+      notice.textContent = error.status === 400 ? 'Check the account, app-specific password format or display name.'
         : 'Could not confirm changes. Check sharing and retry.';
     } finally {
       if (token === sequence) panel.inert = false;
