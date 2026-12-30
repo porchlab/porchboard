@@ -527,6 +527,8 @@ def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, failure):
         expect(page.get_by_label("Event title")).to_have_value("Unconfirmed")
         if change_zone:
             expect(page.locator("#scope")).to_contain_text("Times in UTC")
+            expect(page.locator("#scope")).not_to_contain_text("Saving in")
+            expect(page.locator("#editorHeading")).to_have_text("Copy draft")
             expect(page.locator("dialog .primary")).to_be_hidden()
         else:
             with page.expect_request(lambda r: r.method == "POST") as retry:

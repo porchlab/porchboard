@@ -79,10 +79,11 @@ export function eventEditor(api, refresh, verify) {
     fields.start.type = fields.end.type = saved.allDay ? 'date' : 'datetime-local';
     fields.start.value = saved.start;
     fields.end.value = saved.end;
-    if (changed) active.opened = opened;
-    explain();
     if (changed) {
+      active.opened = opened;
       active.readOnly = active.copyOnly = true;
+      $('#editorHeading').textContent = 'Copy draft';
+      fields.all_day.disabled = fields.weekly.disabled = true;
       submit.hidden = $('#remove').hidden = true;
       $('#destination').hidden = true;
       $('#details').textContent = calendar.label+' · '+person+' · Draft only';
@@ -90,12 +91,20 @@ export function eventEditor(api, refresh, verify) {
     } else {
       alert.textContent = saving ? 'Change unconfirmed. Check iCloud before retrying.' : saved.message;
     }
+    explain();
     $('#comparison').textContent = saved.comparison;
   }
 
   function explain() {
     const {item, opened, choices} = active;
     const lines = [];
+    if (active.copyOnly) {
+      $('#scope').textContent = fields.all_day.checked
+        ? 'All day. End is the first day after the event.'
+        : 'Times in '+opened.zone+'.';
+      if (item?.recurrence || fields.weekly.checked) $('#scope').textContent += ' '+(item?.recurrence || 'Weekly series')+'.';
+      return;
+    }
     if (!opened.fictional) {
       if (!item) {
         const chosen = choices.find(c => c.id === fields.source.value);
