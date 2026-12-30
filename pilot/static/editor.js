@@ -9,18 +9,69 @@ const submit = $('dialog .primary');
 function describe(event) {
   const stamp = value => event.all_day ? value.slice(0,10) : value.slice(0,16).replace('T',' ');
   return event.title + ' · ' + stamp(event.start) + ' – ' + stamp(event.end)
-    + (event.all_day ? ' · All day' : '') + (event.series ? ' · Series' : '');
+    + (event.all_day ? ' · All day' : '') + (event.series ? ' · '+(event.recurrence || 'Series') : '')
+    + (event.reason ? ' · Read-only. '+event.reason : '');
 }
 
 export function eventEditor(api, refresh, verify) {
-  let active;
+  let active, pending;
   function close() {
-    active = null;
+    active = pending = null;
     dialog.close();
     form.reset();
     for (const field of form.elements) field.disabled = false;
     fields.source.replaceChildren();
     for (const node of [alert,$('#details'),$('#comparison'),$('#scope')]) node.textContent = '';
+  }
+
+  function suspend() {
+    if (!active) return;
+    if (active.readOnly && !active.copyOnly) return close();
+    // Hide the draft pending a fresh household read. Never restore an
+    // unselected calendar or keep options from a previous sharing revision.
+    const saved = {context:active, source:active.item?.source || fields.source.value,
+      title:fields.title.value, start:fields.start.value, end:fields.end.value,
+      allDay:fields.all_day.checked, weekly:fields.weekly.checked,
+      message:alert.textContent, comparison:$('#comparison').textContent};
+    close();
+    pending = saved;
+  }
+
+  function resume(schedule, displayed, people) {
+    if (!pending) return;
+    const saved = pending;
+    pending = null;
+    const calendar = schedule.calendars?.find(c => c.id === saved.source);
+    if (!calendar) return;
+    const {item, opened, submission, saving} = saved.context;
+    const person = people.find(p => p.id === calendar.member)?.name || 'Everyone';
+    const choice = {...calendar,person};
+    const old = saved.context.choices.find(c => c.id === saved.source);
+    const changed = saved.context.copyOnly || !calendar.editable || calendar.member !== old?.member ||
+      calendar.label !== old?.label || displayed.zone !== opened.zone;
+    // Revalidate sharing only. Never replace a draft's original event version.
+    open(item && {...item,calendar:calendar.label},displayed,[choice],null,person);
+    active.submission = submission;
+    active.failed = true;
+    fields.source.disabled = true;
+    fields.title.value = saved.title;
+    fields.all_day.checked = saved.allDay;
+    fields.weekly.checked = saved.weekly;
+    fields.start.type = fields.end.type = saved.allDay ? 'date' : 'datetime-local';
+    fields.start.value = saved.start;
+    fields.end.value = saved.end;
+    explain();
+    if (changed) {
+      active.readOnly = active.copyOnly = true;
+      active.opened = opened;
+      submit.hidden = $('#remove').hidden = true;
+      $('#destination').hidden = true;
+      $('#details').textContent = calendar.label+' · '+person+' · Draft only';
+      alert.textContent = 'Calendar permissions, assignment or time zone changed. Copy your draft before closing. Original times in '+opened.zone+'.';
+    } else {
+      alert.textContent = saving ? 'Change unconfirmed. Check iCloud before retrying.' : saved.message;
+    }
+    $('#comparison').textContent = saved.comparison;
   }
 
   function explain() {
@@ -33,6 +84,7 @@ export function eventEditor(api, refresh, verify) {
       }
       lines.push('Visible to the household and anyone with access to this calendar. Times in '+opened.zone+'.');
     }
+    if (item?.recurrence) lines.push(item.recurrence+'.');
     if (item?.series && !active.readOnly) {
       lines.push('These are the first event’s dates. Changes affect the entire series, including past events.');
     } else if (!item && fields.weekly.checked) {
@@ -115,7 +167,8 @@ export function eventEditor(api, refresh, verify) {
       if (active !== context) return;
       close();
       await refresh(deleting || (item?.series && draft.start.slice(0,10) === item.editor.start.slice(0,10))
-        ? opened.focus : draft.start.slice(0,10));
+        ? opened.focus : draft.start.slice(0,10),
+        !item && !opened.fictional ? context.choices.find(c => c.id === draft.source)?.member : undefined);
     } catch (error) {
       if (active !== context || error.status === 401) return;
       context.failed = true;
@@ -153,5 +206,5 @@ export function eventEditor(api, refresh, verify) {
   dialog.oncancel = event => { event.preventDefault(); cancel(); };
   form.onsubmit = event => { event.preventDefault(); void save(false); };
   $('#remove').onclick = () => save(true);
-  return {open,close};
+  return {open,close,suspend,resume};
 }

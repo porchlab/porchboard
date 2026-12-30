@@ -478,6 +478,30 @@ class Resource:
                         "This series starts outside the supported editing range."
                     )
 
+    def recurrence_summary(self):
+        if not self.series:
+            return ""
+        rule = self.master.get("RRULE")
+        if not rule or isinstance(rule, list):
+            return "Custom series"
+        freq = str(rule.get("FREQ", [""])[0]).upper()
+        unit = {
+            "WEEKLY": "week",
+            "DAILY": "day",
+            "MONTHLY": "month",
+            "YEARLY": "year",
+        }.get(freq)
+        if not unit:
+            return "Custom series"
+        step = rule.get("INTERVAL", [1])[0]
+        count = rule.get("COUNT", [None])[0]
+        text = "Every " + unit if step == 1 else f"Every {step} {unit}s"
+        if count:
+            text += f" · {count} occurrences"
+        if rule.get("UNTIL"):
+            text += " · until " + str(rule["UNTIL"][0])[:10]
+        return text
+
     def fields(self, e):
         return dict(
             title=str(e.get("SUMMARY", "")),
@@ -554,6 +578,7 @@ class Resource:
                 **fields,
                 uid=self.uid,
                 series=self.series,
+                recurrence=self.recurrence_summary(),
                 recurrence_id=slot.isoformat() if self.series else None,
                 reason=self.reason,
                 editor=None if self.reason else self.fields(self.master),

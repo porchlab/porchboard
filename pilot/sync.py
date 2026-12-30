@@ -2,6 +2,8 @@
 
 import json
 import re
+import unicodedata
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import unquote, urlsplit
@@ -270,6 +272,16 @@ def schedule():
         selected = sharing.shares()
         if not selected:
             return dict(events=[], calendars=[])
+
+        # Distinguish identically labeled destinations even when only one
+        # of them is currently readable or writable.
+        def comparable(label):
+            return " ".join(unicodedata.normalize("NFKC", label).casefold().split())
+
+        labels = Counter(comparable(c["label"]) for c in selected.values())
+        for key, c in selected.items():
+            if labels[comparable(c["label"])] > 1:
+                c["label"] += " · " + key[:10]
         row = sharing.reserve()
         zone = timezone()
     client, found, results = refresh(row, selected, windows, zone)

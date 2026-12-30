@@ -20,7 +20,12 @@ def conflict(current=None):
         }, 409
     return {
         "error": "This event changed in iCloud. Compare your draft below, then reopen the latest event before editing.",
-        "current": dict(**current.fields(current.master), series=current.series),
+        "current": dict(
+            **current.fields(current.master),
+            series=current.series,
+            recurrence=current.recurrence_summary(),
+            reason=current.reason,
+        ),
     }, 409
 
 
@@ -327,10 +332,11 @@ def mutate():
         ).fetchone()
         if state["blocked"] or sharing.denied_lookup(client, row):
             abort(403)
-        if (
-            state["applied"] > row["attempt"]
-            or locate(draft, calendar, creating) != location
-        ):
+        if state["applied"] > row["attempt"]:
+            return {
+                "error": "The calendar refreshed during this request. Retry your draft to check the latest version."
+            }, 409
+        if locate(draft, calendar, creating) != location:
             return conflict()
         if not creating:
             if not previous or previous.uid != uid:

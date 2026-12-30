@@ -327,3 +327,97 @@ def test_keep_conflicting_draft(tmp_path, monkeypatch, page):
         page.locator("#cancel").click()
         expect(page.locator("#create")).to_be_hidden()
         assert not server.mutations
+
+
+def test_refresh_during_save(board, monkeypatch):
+    server, client, state = board
+
+    def refresh(url, method, *args):
+        if method == "GET":
+            assert client.get(SCHEDULE).status_code == 200
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", refresh)
+    for action, data in [(client.post, draft(state)), (client.put, change(state))]:
+        result = action(EVENTS, json=data)
+        assert result.status_code == 409 and "Retry your draft" in result.json["error"]
+    assert not server.mutations
+
+
+def test_series_comparison(board):
+    server, client, state = board
+    item = change(state)
+    _, raw = server.files["green"]["two.ics"]
+    raw = raw.replace(
+        b"END:VEVENT",
+        b"RRULE:FREQ=WEEKLY;COUNT=4;INTERVAL=2\r\nEXDATE:20260413T140000\r\nEND:VEVENT",
+    )
+    server.files["green"]["two.ics"] = '"2"', raw
+    response = client.put(EVENTS, json=item)
+    assert response.status_code == 409
+    current = response.json["current"]
+    assert current["recurrence"] == "Every 2 weeks · 4 occurrences"
+    assert "exceptions" in current["reason"]
+
+
+def test_label_collision_and_filter(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    server.access["blue"] = "write"
+    state = manager.get(ENDPOINT).json
+    blue = next(c["id"] for c in state["shared"] if c["label"] == "School")
+    assert (
+        manager.put(
+            ENDPOINT + "/" + blue,
+            json=dict(label="Outdoors", edits=True, revision=state["revision"]),
+        ).status_code
+        == 200
+    )
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("#members").get_by_text("River").click()
+        page.locator("#create").click()
+        page.locator("#destination select").select_option(blue)
+        expect(page.locator("#details")).to_contain_text(blue[:10])
+        page.get_by_label("Event title").fill("Field trip")
+        page.locator("dialog .primary").click()
+        page.locator(".event").filter(has_text="Field trip").click()
+        expect(page.locator("#details")).to_contain_text(blue[:10])
+        assert server.mutations[0][1] == "blue"
+
+
+def test_lost_write_grant_keeps_draft(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator(".event").filter(has_text="Move").click()
+        page.get_by_label("Event title").fill("Draft stays")
+        state = manager.get(ENDPOINT).json
+        green = next(c["id"] for c in state["shared"] if c["label"] == "Outdoors")
+        assert (
+            manager.put(
+                ENDPOINT + "/" + green,
+                json=dict(
+                    label="Outdoors", member=1, edits=False, revision=state["revision"]
+                ),
+            ).status_code
+            == 200
+        )
+        page.locator("dialog .primary").click()
+        expect(page.locator("#details")).to_contain_text("Draft only")
+        expect(page.get_by_label("Event title")).to_have_value("Draft stays")
+        expect(page.locator("dialog .primary")).to_be_hidden()
+        assert not server.mutations

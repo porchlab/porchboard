@@ -181,11 +181,12 @@ function renew(settings, requestedAt) {
 }
 
 let loading = false, verifyAfterLoad = false, displayed;
-function invalidateSchedule() {
+function invalidateSchedule(preserve = true) {
   events = [];
   calendarState = null;
   for (const id of ['#details','#empty','#sync','#upcoming','#days','#members']) $(id).replaceChildren();
-  editor.close();
+  if (preserve) editor.suspend();
+  else editor.close();
 }
 
 async function load(date, retryConflict = true) {
@@ -272,6 +273,7 @@ async function load(date, retryConflict = true) {
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
     displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
+    editor.resume(schedule, displayed, members);
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
@@ -378,8 +380,9 @@ $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
 $('#refresh').onclick = () => load(focus);
 view.onchange = () => load(focus);
-const editor = eventEditor(api, async date => {
-  invalidateSchedule();
+const editor = eventEditor(api, async (date,createdFor) => {
+  if (createdFor !== undefined && filter && filter !== createdFor) filter = null;
+  invalidateSchedule(false);
   await load(date);
 }, () => { if (displayed && !displayed.fictional) void checkSession(); });
 
