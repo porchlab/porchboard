@@ -23,6 +23,10 @@ MIGRATIONS = [
     ALTER TABLE members ADD COLUMN submission TEXT;
     CREATE UNIQUE INDEX submission_id ON members(submission);
     """,
+    """
+    CREATE TABLE provider (singleton INTEGER PRIMARY KEY CHECK(singleton=1), account TEXT NOT NULL, secret BLOB NOT NULL, revision TEXT NOT NULL);
+    CREATE TABLE shared (id TEXT PRIMARY KEY, provider INTEGER NOT NULL DEFAULT 1 REFERENCES provider ON DELETE CASCADE, label TEXT NOT NULL, edits INTEGER NOT NULL CHECK(edits IN (0,1)));
+    """,
 ]
 
 
@@ -30,6 +34,7 @@ def connect(path):
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA secure_delete=ON")
     return db
 
 
@@ -223,14 +228,18 @@ def install(app, directory, secure):
             for row in g.db.execute("SELECT id,name,color FROM members ORDER BY id")
         ]
 
-    @app.get("/api/connection")
-    def connection():
-        manager()
-        return {"connected": False}
+    from . import sharing
+
+    sharing.install(app)
 
     @app.get("/api/events")
     def events():
         from . import interval
 
         interval()
-        return {"events": [], "calendars": []}
+        return {
+            "events": [],
+            "calendars": [
+                dict(id=s["id"], label=s["label"]) for s in sharing.shares().values()
+            ],
+        }

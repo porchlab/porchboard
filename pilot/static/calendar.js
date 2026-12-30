@@ -1,3 +1,5 @@
+import {sharing} from './sharing.js';
+
 const $ = s => document.querySelector(s);
 const status = $('#status');
 const dialog = $('dialog');
@@ -99,6 +101,7 @@ function render() {
   }
 }
 
+const clearSharing = sharing(api, button, () => load(focus));
 let expiryTimer, validUntil, expiresAt, zoneEdited = false, sessionVersion = 0, locked = false;
 $('#zone').elements.timezone.oninput = () => { zoneEdited = $('#zone').elements.timezone.value !== activeZone; };
 function renew(settings, requestedAt) {
@@ -177,11 +180,15 @@ async function load(date) {
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
+    if ($('#manage').hidden) {
+      $('#manage').open = false;
+      clearSharing();
+    }
     $('#role').textContent = settings.role || '';
     if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
     if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
-    $('#setup').textContent = settings.fictional ? '' : settings.role === 'manager'
-      ? 'No calendars shared yet. Open Household settings to choose the time zone and add members. Calendar connections are coming soon.'
+    $('#setup').textContent = settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
+      ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
       : 'No calendars shared yet. Ask a manager to set up your household.';
     $('#create').hidden = !settings.fictional;
     $('#create').disabled = false;
@@ -249,6 +256,7 @@ function clearCalendar(error) {
     $('main').hidden = true;
     displayed = focus = today = activeZone = undefined;
     $('#manage').open = false;
+    clearSharing();
     for (const f of document.forms) f.reset();
     for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
     $('#signin').hidden = error.status !== 401;

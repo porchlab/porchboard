@@ -30,6 +30,20 @@
           <button>Add member</button>
         </form>
         <p role="alert" id="setupError"></p>
+        <div id="icloud">
+          <h2>iCloud calendars</h2>
+          <p>Use an app-specific password from account.apple.com. Never enter your primary Apple password.</p>
+          <form id="connect" autocomplete="off" method="post">
+            <label>Apple Account email<input id="appleId" type="email" autocomplete="off" required></label>
+            <label>App-specific password<input id="appPassword" type="password" autocomplete="off" required></label>
+            <button id="connectButton" disabled>Connect iCloud</button>
+          </form>
+          <p id="providerStatus" role="status"></p>
+          <button id="checkSharing">Check sharing</button>
+          <button id="discover" hidden>List iCloud calendars</button>
+          <button id="disconnect" hidden>Disconnect</button>
+          <div id="choices"></div>
+        </div>
       </details>
     </div>
     <p id="zoneWarning" role="alert"></p>

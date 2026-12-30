@@ -129,3 +129,39 @@ The work limit is 4,096 rule candidates per resource. Simple weekly rules
 with up to 4,096 occurrences can also skip nonexistent local times, up to a
 hard limit of 6,400 candidates. Report unsupported calendars as
 unavailable and keep the last successful range.
+
+### Connect a private household to iCloud
+
+Use a trusted device and a private HTTPS deployment. Sign in to PorchBoard as
+a manager. Keep the public demo separate. Start with a disposable calendar.
+
+1. Enable two-factor authentication for your Apple Account. At
+   [account.apple.com](https://account.apple.com) go to **Sign-In and Security →
+   App-Specific Passwords**. Generate one for PorchBoard. Follow
+   [Apple’s instructions](https://support.apple.com/en-us/102654) for setup and revocation.
+2. In **Household settings → iCloud calendars**, enter the Apple Account email
+   and the generated app-specific password. Never use the primary password.
+   Decline any browser prompt to save it. Select **Connect iCloud**.
+3. Nothing is shared until you choose **Share calendar**. Pick a household
+   display name and explicitly allow edits if desired. The server uses the
+   account principal and collection path as identity, so changing a title
+   does not move sharing to a different calendar. Only event collections
+   are listed. Missing write privileges mean read-only. A saved edit preference
+   can become effective again when the provider restores write access.
+4. **List iCloud calendars** checks current permissions. **Check sharing**
+   shows saved selections even during an outage. **Stop sharing** removes a
+   selection. Reconnect the same account with a fresh app-specific password
+   to preserve selections. Disconnect before switching accounts.
+5. **Disconnect** removes the stored credential and selections locally.
+   Stop sharing and disconnect never delete provider events. To revoke a
+   credential at Apple, return to **App-Specific Passwords** and remove the
+   entry for PorchBoard. Revoke unused passwords there after rotation too.
+
+The server performs [CalDAV discovery](https://www.rfc-editor.org/rfc/rfc4791#section-6.2.1)
+over verified HTTPS. The account email and app-specific password are encrypted
+together in SQLite using Fernet. Protect the private data directory (0700) and
+its separate server key file `provider.key` (0600). Anyone with both files can
+recover the credential. Keep them out of source control, web roots and shared
+folders. Disable request body logging, debugging and credential capture in
+proxies and monitoring tools. The browser uses no persistent calendar or
+provider credential storage. Use the tests' simulated provider for development.
