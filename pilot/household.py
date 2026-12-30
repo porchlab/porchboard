@@ -51,6 +51,8 @@ MIGRATIONS = [
     """,
     """
     ALTER TABLE provider ADD COLUMN lookups TEXT NOT NULL DEFAULT '[]';
+    """,
+    """
     ALTER TABLE provider ADD COLUMN lookup_attempt INTEGER NOT NULL DEFAULT 0;
     """,
 ]
@@ -78,9 +80,10 @@ def provision(directory=None):
         if version > len(MIGRATIONS):
             raise RuntimeError("Database is newer than this service")
         for number, sql in enumerate(MIGRATIONS[version:], version + 1):
-            # Development databases may already have the visibility counter.
-            if number == 5 and any(
-                col["name"] == "visibility"
+            # Development databases may already have one of these counters.
+            counter = {5: "visibility", 7: "lookup_attempt"}.get(number)
+            if counter and any(
+                col["name"] == counter
                 for col in db.execute("PRAGMA table_info(provider)")
             ):
                 sql = ""

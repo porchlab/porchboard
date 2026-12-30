@@ -88,12 +88,19 @@ def reconcile_ids(client, identity, found, row):
         # principal and home links. Merge under the same revision lock.
         current = provider()
         if client.identity and current["lookup_attempt"] <= row["attempt"]:
-            paths = set(map(household.digest, client.lookup_paths))
-            if client.partial:
-                paths.update(json.loads(current["lookups"]))
+            # Only a complete listing can supersede an older observation.
+            # Keep paths from newer partial responses that finished first.
+            attempt = row["attempt"]
+            paths = json.loads(current["lookups"])
+            if isinstance(paths, list):
+                paths = dict.fromkeys(paths, current["lookup_attempt"])
+            latest = current["lookup_attempt"] if client.partial else attempt
+            paths = {key: seen for key, seen in paths.items() if seen >= latest}
+            for key in map(household.digest, client.lookup_paths):
+                paths[key] = max(paths.get(key, 0), attempt)
             g.db.execute(
                 "UPDATE provider SET canonical=?,lookups=?,lookup_attempt=?",
-                (identity, json.dumps(sorted(paths)), row["attempt"]),
+                (identity, json.dumps(paths, sort_keys=True), latest),
             )
         selected = {
             r["id"]: r["canonical"]

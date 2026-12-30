@@ -1391,3 +1391,72 @@ def test_manager_outage_and_retirement_of_old_lookup(tmp_path, monkeypatch):
     phase = "denial"
     assert len(client.get(SCHEDULE).json["events"]) == 4
     db.close()
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_lookup_upgrade(tmp_path, monkeypatch, existing):
+    with monkeypatch.context() as patch:
+        patch.setattr(household, "MIGRATIONS", household.MIGRATIONS[:6])
+        path = household.provision(tmp_path)
+    db = household.connect(path)
+    with db:
+        if existing:
+            db.execute(
+                "ALTER TABLE provider ADD COLUMN lookup_attempt INTEGER NOT NULL DEFAULT 0"
+            )
+        db.execute(
+            "INSERT INTO provider(singleton,account,secret,revision) VALUES(1,'test',X'00','rev')"
+        )
+    db.close()
+    db = household.connect(household.provision(tmp_path))
+    assert db.execute("SELECT lookup_attempt FROM provider").fetchone()[0] == 0
+    db.close()
+
+
+def test_overlapping_partial_lookup_retains_redirects(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    manager = login(app, owner)
+    waiting, release = Event(), Event()
+
+    def wrapped(url, method, *args):
+        if url.endswith("/home/"):
+            return (
+                301,
+                {"location": "/newer/" if waiting.is_set() else "/resolved/"},
+                b"",
+            )
+        if url.endswith("/newer/"):
+            return 503, {}, b""
+        if url.endswith("/resolved/"):
+            waiting.set()
+            assert release.wait(5)
+            code, headers, body = server.exchange(
+                url.replace("/resolved/", "/home/"), method, *args
+            )
+            return code, headers, body.replace(b">/home/<", b">/resolved/<")
+        if release.is_set() and url.endswith("/root/"):
+            return (
+                403,
+                {},
+                b'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/resolved/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>',
+            )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(client.get, SCHEDULE)
+        assert waiting.wait(5)
+        assert manager.get(ENDPOINT + "?discover=1").status_code == 503
+        release.set()
+        assert len(pending.result().json["events"]) == 4
+    db = household.connect(app.config["DATABASE"])
+    lookups = db.execute("SELECT lookups FROM provider").fetchone()[0]
+    db.close()
+    assert all(household.digest(p) in lookups for p in ["/resolved/", "/newer/"])
+    assert not client.get(SCHEDULE).json["events"]
