@@ -432,6 +432,9 @@ for (const [id,path,method] of [['zone','settings','PUT'],['member','members','P
 }
 async function checkSession() {
   if (loading) {
+    // Verification will run after navigation. Do not leave discovery data
+    // or an unsubmitted password available while waiting for the provider.
+    hideManager();
     if (!$('main').hidden && !$('#account').hidden && Date.now() >= validUntil) return lockCalendar();
     verifyAfterLoad = true;
     return;
