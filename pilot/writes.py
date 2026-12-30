@@ -112,16 +112,16 @@ def locate(draft, calendar, creating):
             record = json.loads(sharing.vault().decrypt(token.encode()))
         except (ValueError, InvalidToken, OSError):
             abort(409)
-        if record[:-1] != [
-            "event-v1",
-            household.browser_session(),
-            calendar.id,
-            draft["resource"],
-            draft["uid"],
-            draft["version"],
-        ]:
+        if len(record) != 2 or record[0] != sync.locator_binding(draft):
             abort(409)
-        item = dict(resource=draft["resource"], uid=draft["uid"], path=record[-1])
+        # An event can have been renamed and rescheduled. A new path
+        # can inform the comparison but never inherits the old ETag.
+        item = g.db.execute(
+            "SELECT * FROM resources WHERE source=? AND uid=?",
+            (calendar.id, draft["uid"]),
+        ).fetchone()
+        if not item:
+            item = dict(resource=draft["resource"], uid=draft["uid"], path=record[1])
     url = caldav.target(calendar.url, item["path"])
     leaf = unquote(url[len(calendar.url) :], errors="strict")
     if (
@@ -378,7 +378,10 @@ def mutate():
             if not creating:
                 if not previous or previous.uid != uid:
                     return conflict()
-                if previous.identity["version"] != draft["version"]:
+                if (
+                    key != draft["resource"]
+                    or previous.identity["version"] != draft["version"]
+                ):
                     return conflict(previous)
                 if (
                     previous.reason

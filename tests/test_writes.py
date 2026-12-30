@@ -817,3 +817,45 @@ def test_remote_reschedule_after_eviction(tmp_path, monkeypatch, deleting):
         and response.json["current"]["start"] == "2026-08-14T11:00:00"
     )
     assert not server.mutations
+
+
+@pytest.mark.parametrize("deleting", [True, False])
+def test_renamed_resource_comparison_only(board, deleting):
+    server, client, state = board
+    old = change(state)
+    old.update(title="Draft", confirm_delete=True)
+    del server.files["green"]["two.ics"]
+    # ETags only identify versions at one URL.
+    server.files["green"]["new.ics"] = entry("two", "Renamed", "2026-03-28T12:00", v=1)
+    assert change(client.get(SCHEDULE).json, "Renamed")["resource"] != old["resource"]
+    result = (client.delete if deleting else client.put)(EVENTS, json=old)
+    assert result.status_code == 409
+    assert result.json["current"]["title"] == "Renamed"
+    assert not server.mutations
+
+
+def test_long_uid_fits_submission_budget(board):
+    server, client, state = board
+    server.files["green"]["two.ics"] = entry("x" * 15000, "Move", v=2)
+    item = change(client.get(SCHEDULE).json)
+    assert len(item["locator"]) < 300
+    data = {
+        k: item[k]
+        for k in (
+            "resource",
+            "source",
+            "version",
+            "uid",
+            "session",
+            "revision",
+            "timezone",
+            "locator",
+            "all_day",
+            "start",
+            "end",
+        )
+    }
+    assert client.put(EVENTS, json=dict(data, title="Long UID")).status_code == 200
+    server.files["green"]["two.ics"] = entry("y" * 33000, "Move", v=3)
+    large = change(client.get(SCHEDULE).json)
+    assert large["reason"] and not large["editor"]

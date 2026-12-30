@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import unquote, urlsplit
 
-from flask import abort, g, request
+from flask import abort, current_app, g, request
 
 from . import caldav, household, interval, sharing
 from .caldav import C, D, Unavailable
@@ -232,6 +232,21 @@ def strong(value):
     return isinstance(value, str) and re.fullmatch(r'"[!#-~]*"', value) is not None
 
 
+def locator_binding(item):
+    return household.digest(
+        json.dumps(
+            [
+                "event-v1",
+                household.browser_session(),
+                item["source"],
+                item["resource"],
+                item["uid"],
+                item["version"],
+            ]
+        )
+    )
+
+
 def snapshot(source, days, share, calendar, state):
     marks = ",".join("?" for _ in days)
     stamp = g.db.execute(
@@ -265,17 +280,22 @@ def snapshot(source, days, share, calendar, state):
             # month while its editor is still open. Keep the URL private.
             key = item["resource"]
             if key not in locators:
-                payload = [
-                    "event-v1",
-                    household.browser_session(),
-                    source,
-                    key,
-                    item["uid"],
-                    item["version"],
-                    row["path"],
-                ]
+                payload = [locator_binding(item), row["path"]]
                 locators[key] = vault.encrypt(json.dumps(payload).encode()).decode()
-            item["locator"] = locators[key]
+            # Leave space for all other fields including a 180-character
+            # edited title, even if JSON needs to escape every character.
+            size = len(
+                json.dumps(
+                    [item["uid"], item["version"], locators[key]], ensure_ascii=False
+                ).encode()
+            )
+            if size + 4096 > current_app.config["MAX_CONTENT_LENGTH"]:
+                item["reason"] = (
+                    "This calendar identifier is too long. Manage this event in Apple Calendar."
+                )
+                item["editor"] = None
+            else:
+                item["locator"] = locators[key]
         item.update(
             calendar=share["label"],
             member_ids=[share["member"]] if share["member"] else [],
