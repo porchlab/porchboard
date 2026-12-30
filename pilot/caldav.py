@@ -27,6 +27,17 @@ class Reconnect(Unavailable):
     pass
 
 
+def canonical_path(path):
+    # RFC 3986 section 6.2.2.2. Never decode reserved separators.
+    def normalize(match):
+        char = chr(int(match[0][1:], 16))
+        if char.isascii() and (char.isalnum() or char in "-._~"):
+            return char
+        return match[0].upper()
+
+    return re.sub(r"%[a-fA-F0-9]{2}", normalize, path)
+
+
 def target(base, href):
     if not href or any(ord(c) < 33 or c == "\\" for c in href):
         raise Unavailable
@@ -46,7 +57,10 @@ def target(base, href):
         or parts.path.startswith("//")
     ):
         raise Unavailable
-    return "https://" + parts.hostname + parts.path
+    path = canonical_path(parts.path)
+    if any(part in {".", ".."} for part in path.split("/")):
+        raise Unavailable
+    return "https://" + parts.hostname + path
 
 
 def exchange(url, method, headers, body, timeout):
@@ -314,6 +328,7 @@ class Client:
             raise Unavailable
         found = {}
         home_ok = False
+        parents = set()
 
         def deny_path(path):
             # A diagnostic may refer to the collection or a resource inside it,
@@ -401,6 +416,8 @@ class Client:
                     self.partial = True
                     continue
                 key = digest(account + "\n" + urlsplit(url).path)
+                parent = urlsplit(url).path.rstrip("/").rpartition("/")[0] + "/"
+                parents.add(digest(account + "\n" + parent))
                 is_home = urlsplit(url).path.rstrip("/") == urlsplit(
                     actual
                 ).path.rstrip("/")
@@ -459,6 +476,8 @@ class Client:
             ):
                 title = "Calendar " + key[:6]
             found[key] = Collection(key, url, title[:180], True, writable)
+        # A child entry is evidence that its omitted collection was not listed reliably.
+        self.incomplete.update(parents - found.keys() - self.denied)
         self.partial |= not home_ok
         for key in self.incomplete | self.denied:
             found.pop(key, None)

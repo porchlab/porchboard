@@ -633,7 +633,7 @@ def test_event_denial_and_unresolvable_privilege_target(tmp_path, monkeypatch):
         if method == "REPORT" and url.endswith("/green/"):
             extra = "<d:error><c:valid-filter/></d:error>" if phase == "query" else ""
             return multi(
-                "<d:response><d:href>/home/green/one.ics</d:href><d:status>HTTP/1.1 403 Forbidden</d:status>"
+                "<d:response><d:href>/home/%67reen/one.ics</d:href><d:status>HTTP/1.1 403 Forbidden</d:status>"
                 + extra
                 + "</d:response>"
             )
@@ -700,14 +700,15 @@ def test_event_denial_in_partial_listing_and_type_404(tmp_path, monkeypatch):
         assert len(client.get(SCHEDULE).json["events"]) == 4
     for code in ("404", "410"):
         body = (
-            blue
+            home
+            + blue
             + f"<d:response><d:href>/home/green/one.ics</d:href><d:status>HTTP/1.1 {code} Gone</d:status></d:response>"
         )
         result = client.get(SCHEDULE).json
         assert len(result["events"]) == 4 and result["calendars"][0]["stale"]
     body = blue.replace(
         "</d:response>",
-        "<d:error><d:need-privileges><d:resource><d:href>/home/green/one.ics</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:response>",
+        "<d:error><d:need-privileges><d:resource><d:href>/home/%67reen/one.ics</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error></d:response>",
     )
     result = client.get(SCHEDULE).json
     assert len(result["events"]) == 2 and all(
