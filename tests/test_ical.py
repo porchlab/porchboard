@@ -129,3 +129,41 @@ def test_mapped_dates_in_editor(page):
         expect(page.locator(".event").filter(has_text="Paper lanterns")).to_have_count(
             3
         )
+
+        app.extensions["fixture_resources"]["dense"] = fixture("weekly").replace(
+            b"WEEKLY;COUNT=6", b"HOURLY"
+        )
+        page.locator("#next").click()
+        expect(page.locator("#status")).to_contain_text("Unsupported calendar")
+        expect(page.locator(".event").filter(has_text="Paper lanterns")).to_have_count(
+            3
+        )
+        del app.extensions["fixture_resources"]["dense"]
+        page.get_by_role("button", name="Retry").click()
+        expect(page.locator("#status")).to_be_empty()
+
+
+def test_duration_parts():
+    raw = (
+        fixture("weekly")
+        .split(b"DTEND")[0]
+        .replace(b"T090000", b"T003000")
+        .replace(b"20260301T", b"20260308T")
+    )
+    for duration, expected in [
+        (b"PT3H", "2026-03-08T04:30:00"),
+        (b"PT24H", "2026-03-09T01:30:00"),
+        (b"P1D", "2026-03-09T00:30:00"),
+    ]:
+        resource = read(
+            raw + b"DURATION:" + duration + b"\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+        (row,) = resource.between(date(2026, 3, 8), date(2026, 3, 10))
+        assert row["end"] == expected
+    extra = (
+        fixture("weekly").split(b"EXDATE")[0]
+        + b"RDATE;VALUE=PERIOD:20260302T140000Z/20260302T170000Z\nEND:VEVENT\nEND:VCALENDAR\n"
+    )
+    (slot,) = read(extra).between(date(2026, 3, 2), date(2026, 3, 3))
+    assert slot["end"] == "2026-03-02T12:00:00"
+    assert read(fixture("alarm").replace(b"Mill visit", b"First\\nSecond")).reason

@@ -30,6 +30,8 @@ def in_zone(value, zone):
 
 
 def unsafe(event, zone):
+    if any(ch in str(event.get("SUMMARY", "")) for ch in "\r\n"):
+        return "Manage multiline titles in Apple Calendar."
     if any(isinstance(event.get(key), list) for key in ("SUMMARY", "DTSTART", "DTEND")):
         return "Multiple values need Apple Calendar."
     if "ATTENDEE" in event or "ORGANIZER" in event:
@@ -119,6 +121,30 @@ def bounded(calendar, stop):
                 raise ValueError("Recurrence outside supported limits")
 
 
+def duration_parts(raw, events):
+    # Parsing DURATION as timedelta loses the distinction between P1D and PT24H.
+    # Count the nominal days from the original property, including overrides.
+    nominal = {}
+    components = []
+    index = -1
+    for line in re.sub(rb"\r?\n[ \t]", b"", raw).splitlines():
+        name, _, value = line.partition(b":")
+        name = name.partition(b";")[0].upper()
+        if name == b"BEGIN":
+            components.append(value.upper())
+            if value.upper() == b"VEVENT":
+                index += 1
+        elif name == b"END" and components:
+            components.pop()
+        elif name == b"DURATION" and components and components[-1] == b"VEVENT":
+            match = re.match(rb"^\+?P(?:(\d+)([DW]))?", value.upper())
+            if not match:
+                raise ValueError("Unsupported event duration")
+            days = int(match[1] or 0) * (7 if match[2] == b"W" else 1)
+            nominal[id(events[index])] = timedelta(days=days)
+    return nominal
+
+
 class Resource:
     def __init__(self, raw, source, href, version, timezone):
         self.raw = raw.encode() if isinstance(raw, str) else raw
@@ -143,6 +169,7 @@ class Resource:
                 and str(event.get("STATUS", "")).upper() == "CANCELLED"
             ):
                 event.add("DTSTART", event["RECURRENCE-ID"].dt)
+        self.nominal = duration_parts(self.raw, events)
         roots = [e for e in events if "RECURRENCE-ID" not in e]
         if len(roots) > 1:
             raise ValueError("Ambiguous series")
@@ -176,12 +203,19 @@ class Resource:
         bounded(self.calendar, stop)
         results = []
         overrides = {
-            e["RECURRENCE-ID"].dt
+            e["RECURRENCE-ID"].dt: e
             for e in self.calendar.walk("VEVENT")
             if "RECURRENCE-ID" in e
         }
         exact = None
         master = self.master
+        dates = master.get("RDATE", [])
+        periods = {
+            item.dt[0]
+            for group in (dates if isinstance(dates, list) else [dates])
+            for item in group.dts
+            if isinstance(item.dt, tuple)
+        }
         if (
             "RRULE" in master
             and "DTEND" in master
@@ -190,14 +224,31 @@ class Resource:
         ):
             exact = master.end.astimezone(UTC) - master.start.astimezone(UTC)
         # Include starts whose elapsed duration extends past the nominal local end.
-        lower = start - timedelta(days=1) if exact else start
+        lower = (
+            start - timedelta(days=1)
+            if (exact or self.nominal) and first > date.min
+            else start
+        )
         for e in recurring_ical_events.of(self.calendar).between(lower, end):
             if str(e.get("STATUS", "")).upper() == "CANCELLED":
                 continue
             original = e.get("RECURRENCE-ID")
             finish = e.end
+            template = overrides.get(original.dt, master) if original else master
             if (
+                id(template) in self.nominal
+                and isinstance(e.start, datetime)
+                and e.start.tzinfo
+                and e.start not in periods
+            ):
+                nominal = self.nominal[id(template)]
+                elapsed = template.decoded("DURATION") - nominal
+                finish = ((e.start + nominal).astimezone(UTC) + elapsed).astimezone(
+                    self.zone
+                )
+            elif (
                 exact
+                and e.start not in periods
                 and original
                 and original.dt not in overrides
                 and isinstance(e.start, datetime)

@@ -115,7 +115,7 @@ function renew(settings, requestedAt) {
   return true;
 }
 
-let loading = false, verifyAfterLoad = false;
+let loading = false, verifyAfterLoad = false, displayed;
 async function load(date) {
   loading = true;
   if (locked) {
@@ -169,6 +169,7 @@ async function load(date) {
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
+    displayed = {focus, view:view.value, fictional:settings.fictional};
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
@@ -184,6 +185,13 @@ async function load(date) {
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
+    if (error.status === 422 && displayed?.fictional) {
+      focus = displayed.focus;
+      view.value = displayed.view;
+      status.textContent = 'Unsupported calendar. Showing the previous schedule. ';
+      status.append(button('Retry', () => load(focus)));
+      return;
+    }
     lockCalendar(true);
   } finally {
     if (token === generation) {
@@ -229,7 +237,7 @@ function clearCalendar(error) {
     clearTimeout(expiryTimer);
     zoneEdited = false;
     $('main').hidden = true;
-    focus = today = activeZone = undefined;
+    displayed = focus = today = activeZone = undefined;
     $('#manage').open = false;
     for (const f of document.forms) f.reset();
     for (const id of ['#role','#zoneWarning','#setup','#setupError','h1','dialog form p']) $(id).textContent = '';
