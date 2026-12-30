@@ -38,7 +38,7 @@ export function eventEditor(api, refresh, verify) {
   }
 
   function resume(schedule, displayed, people) {
-    if (!pending) return;
+    if (!pending || schedule.unavailable) return;
     const saved = pending;
     pending = null;
     const calendar = schedule.calendars?.find(c => c.id === saved.source);
@@ -60,10 +60,10 @@ export function eventEditor(api, refresh, verify) {
     fields.start.type = fields.end.type = saved.allDay ? 'date' : 'datetime-local';
     fields.start.value = saved.start;
     fields.end.value = saved.end;
+    if (changed) active.opened = opened;
     explain();
     if (changed) {
       active.readOnly = active.copyOnly = true;
-      active.opened = opened;
       submit.hidden = $('#remove').hidden = true;
       $('#destination').hidden = true;
       $('#details').textContent = calendar.label+' · '+person+' · Draft only';

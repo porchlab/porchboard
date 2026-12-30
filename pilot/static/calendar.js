@@ -57,7 +57,7 @@ async function requestJSON(path, method, body, session, signal, order) {
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status, current:value.current});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
-    if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility) && order >= lastVerified) invalidateSchedule();
+    if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility || value.timezone !== displayed.zone) && order >= lastVerified) invalidateSchedule();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
   }
@@ -265,6 +265,8 @@ async function load(date, retryConflict = true) {
       schedule.calendars = calendarState.calendars.map(c => ({...c, stale:true, editable:false}));
       schedule.events = calendarState.events.map(e => ({...e, editor:null, reason:'Stale calendar. Refresh before editing.'}));
     }
+    if (displayed && !settings.fictional && !schedule.unavailable &&
+        (displayed.visibility !== schedule.visibility || displayed.revision !== schedule.revision)) editor.suspend();
     members = people;
     refreshMembers();
     calendarState = schedule;

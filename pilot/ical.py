@@ -483,7 +483,7 @@ class Resource:
             return ""
         rule = self.master.get("RRULE")
         if not rule or isinstance(rule, list):
-            return "Custom series"
+            return "Custom series. Review details in Apple Calendar"
         freq = str(rule.get("FREQ", [""])[0]).upper()
         unit = {
             "WEEKLY": "week",
@@ -492,14 +492,25 @@ class Resource:
             "YEARLY": "year",
         }.get(freq)
         if not unit:
-            return "Custom series"
+            return "Custom series. Review details in Apple Calendar"
         step = rule.get("INTERVAL", [1])[0]
         count = rule.get("COUNT", [None])[0]
         text = "Every " + unit if step == 1 else f"Every {step} {unit}s"
+        partial = (
+            set(rule) - {"FREQ", "INTERVAL", "COUNT", "UNTIL"}
+            or any(k in self.master for k in ("RDATE", "EXDATE", "RECURRENCE-ID"))
+            or len(self.calendar.walk("VEVENT")) > 1
+        )
         if count:
-            text += f" · {count} occurrences"
+            text += f" · rule count {count}" if partial else f" · {count} occurrences"
+        if rule.get("BYDAY"):
+            text += " · " + ", ".join(map(str, rule["BYDAY"]))
         if rule.get("UNTIL"):
             text += " · until " + str(rule["UNTIL"][0])[:10]
+        if partial:
+            text += (
+                " · Partial summary. Review recurrence and exceptions in Apple Calendar"
+            )
         return text
 
     def fields(self, e):

@@ -356,7 +356,10 @@ def test_series_comparison(board):
     response = client.put(EVENTS, json=item)
     assert response.status_code == 409
     current = response.json["current"]
-    assert current["recurrence"] == "Every 2 weeks · 4 occurrences"
+    assert current["recurrence"].startswith("Every 2 weeks · rule count 4")
+    assert "Partial summary" in current["recurrence"]
+    server.files["green"]["two.ics"] = '"3"', raw.replace(b"INTERVAL=2", b"BYDAY=MO,WE")
+    assert "MO, WE" in client.put(EVENTS, json=item).json["current"]["recurrence"]
     assert "exceptions" in current["reason"]
 
 
@@ -421,3 +424,59 @@ def test_lost_write_grant_keeps_draft(tmp_path, monkeypatch, page):
         expect(page.get_by_label("Event title")).to_have_value("Draft stays")
         expect(page.locator("dialog .primary")).to_be_hidden()
         assert not server.mutations
+
+
+@pytest.mark.parametrize("change_zone", [False, True])
+def test_reverify_interrupted_draft(tmp_path, monkeypatch, page, change_zone):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("#create").click()
+        page.get_by_label("Event title").fill("Unconfirmed")
+        submissions = []
+
+        def intercept(route):
+            submissions.append(route.request.post_data_json["submission"])
+            route.abort()
+
+        page.route("**/api/events", intercept, times=1)
+        page.locator("dialog .primary").click()
+        expect(page.locator("dialog [role=alert]")).to_contain_text("unconfirmed")
+        if change_zone:
+            assert (
+                manager.put(
+                    "/api/settings", json=dict(timezone="Europe/Paris")
+                ).status_code
+                == 200
+            )
+        else:
+            state = manager.get(ENDPOINT).json
+            blue = next(c["id"] for c in state["shared"] if c["label"] == "School")
+            assert (
+                manager.delete(
+                    ENDPOINT + "/" + blue, json=dict(revision=state["revision"])
+                ).status_code
+                == 200
+            )
+        page.route("**/api/events?*", lambda route: route.abort(), times=1)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#setup")).to_contain_text("Schedule unavailable")
+        expect(page.locator("dialog")).not_to_be_visible()
+        page.locator("#refresh").click()
+        expect(page.locator("dialog")).to_be_visible()
+        expect(page.get_by_label("Event title")).to_have_value("Unconfirmed")
+        if change_zone:
+            expect(page.locator("#scope")).to_contain_text("Times in UTC")
+            expect(page.locator("dialog .primary")).to_be_hidden()
+        else:
+            with page.expect_request(lambda r: r.method == "POST") as retry:
+                page.locator("dialog .primary").click()
+            assert retry.value.post_data_json["submission"] == submissions[0]
+            expect(page.locator("dialog")).not_to_be_visible()
