@@ -278,18 +278,32 @@ def schedule():
         def comparable(label):
             return " ".join(unicodedata.normalize("NFKC", label).casefold().split())
 
+        names = dict(db.execute("SELECT id,name FROM members"))
+
+        def caption(label, c):
+            return comparable(label + " · " + names.get(c["member"], "Everyone"))
+
         labels = Counter(comparable(c["label"]) for c in selected.values())
+        captions = Counter(caption(c["label"], c) for c in selected.values())
         reserved = set(labels)
+        options = set(captions)
         for key, c in selected.items():
-            if labels[comparable(c["label"])] > 1:
+            if (
+                labels[comparable(c["label"])] > 1
+                or captions[caption(c["label"], c)] > 1
+            ):
                 prefix = c["label"] + " · " + key[:10]
                 candidate = prefix
                 index = 1
-                while comparable(candidate) in reserved:
+                while (
+                    comparable(candidate) in reserved
+                    or caption(candidate, c) in options
+                ):
                     index += 1
                     candidate = f"{prefix} ({index})"
                 c["label"] = candidate
                 reserved.add(comparable(candidate))
+                options.add(caption(candidate, c))
         row = sharing.reserve()
         zone = timezone()
     client, found, results = refresh(row, selected, windows, zone)

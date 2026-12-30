@@ -579,3 +579,62 @@ def test_generated_label_collision(tmp_path, monkeypatch):
         ).json
     result = login(app, guest).get(SCHEDULE).json
     assert len({c["label"] for c in result["calendars"]}) == 3
+
+
+def test_member_caption_collision(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    server.access["blue"] = "write"
+    state = manager.get(ENDPOINT + "?discover=1").json
+    keys = {c["title"]: c["id"] for c in state["calendars"]}
+    for name, label, member in [
+        ("Green", "Family", "Alex · Sam"),
+        ("Blue", "Family · Alex", "Sam"),
+    ]:
+        person = manager.post(
+            "/api/members", json=dict(name=member, color="#224466")
+        ).json[-1]
+        state = manager.put(
+            ENDPOINT + "/" + keys[name],
+            json=dict(
+                label=label, edits=True, member=person["id"], revision=state["revision"]
+            ),
+        ).json
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("#create").click()
+        options = page.locator("#destination option")
+        expect(options).to_have_count(2)
+        assert len(set(options.all_text_contents())) == 2
+
+
+def test_new_editor_after_peer_signin(tmp_path, monkeypatch, page):
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("#create").click()
+        title = page.get_by_label("Event title")
+        title.fill("Previous session")
+        assert page.request.post(
+            url + "/api/session", data={"code": guest}, headers={"X-PorchBoard": "1"}
+        ).ok
+        with page.expect_response("**/api/events?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("dialog")).not_to_be_visible()
+        page.locator("#create").click()
+        expect(title).to_have_value("")
+        title.fill("New session")
+        with page.expect_response("**/api/settings"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(title).to_be_visible()
+        expect(title).to_have_value("New session")

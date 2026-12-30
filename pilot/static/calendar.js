@@ -57,7 +57,13 @@ async function requestJSON(path, method, body, session, signal, order) {
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status, current:value.current});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
-    if (order >= lastVerified) editor.verifySession(value.session);
+    if (order >= lastVerified) {
+      editor.verifySession(value.session);
+      if (displayed && displayed.session !== value.session) {
+        hideManager();
+        invalidateSchedule(false);
+      }
+    }
     if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility || value.timezone !== displayed.zone) && order >= lastVerified) invalidateSchedule();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
@@ -255,7 +261,7 @@ async function load(date, retryConflict = true) {
       const started = Date.now();
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
-      if (current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision || current.visibility !== settings.visibility) {
+      if (current.session !== settings.session || current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision || current.visibility !== settings.visibility) {
         return load(date);
       }
     }
@@ -265,7 +271,7 @@ async function load(date, retryConflict = true) {
     if (schedule.timezone && schedule.timezone !== activeZone) return load(date);
     if (schedule.unavailable && calendarState?.calendars?.length &&
         displayed?.start === start && displayed.stop === add(start,count) &&
-        displayed.zone === activeZone && displayed.revision === settings.revision && displayed.visibility === settings.visibility &&
+        displayed.session === settings.session && displayed.zone === activeZone && displayed.revision === settings.revision && displayed.visibility === settings.visibility &&
         displayed.today === today && displayed.role === settings.role) {
       schedule.calendars = calendarState.calendars.map(c => ({...c, stale:true, editable:false}));
       schedule.events = calendarState.events.map(e => ({...e, editor:null, reason:'Stale calendar. Refresh before editing.'}));
@@ -537,7 +543,7 @@ async function checkSession() {
       if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
       if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
-      if (settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
+      if (settings.session !== displayed?.session || settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
   }
