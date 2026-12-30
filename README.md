@@ -125,6 +125,7 @@ sub-daily expansion, multiple times per day and recurrence starts more than
 120 calendar years before the query end. Queries must stay within years 2–9998.
 Supported filters include weekdays, monthly days and annual months.
 Unsupported combinations and unreachable filters fail visibly.
-When exact counting requires more than 4,096 rule candidates per resource,
-the adapter rejects the query instead of returning incomplete results. Report unsupported calendars as
+The work limit is 4,096 rule candidates per resource. Simple weekly rules
+with up to 4,096 occurrences can also skip nonexistent local times, up to a
+hard limit of 6,400 candidates. Report unsupported calendars as
 unavailable and keep the last successful range.

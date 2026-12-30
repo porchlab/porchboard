@@ -302,8 +302,11 @@ def rule_slots(event, lower, stop):
     if until is None or until > stop:
         rule["UNTIL"] = [stop.astimezone(UTC) if zone else stop]
     candidates = rrulestr(rule.to_ical().decode(), dtstart=anchor)
+    # Weekly COUNT counts real instances, excluding clock gaps. Allow the
+    # same skips as the editor, still bounded by the 120-year weekly window.
+    budget = 6400 if simple and freq == "WEEKLY" and count and count <= 4096 else 4096
     for index, slot in enumerate(candidates):
-        if index >= 4096:
+        if index >= budget:
             raise ValueError("Recurrence exceeds expansion budget")
         if slot >= stop:
             break

@@ -486,3 +486,17 @@ def test_eligibility_does_not_expand_and_edit_checks_visible_range(monkeypatch):
     )
     assert client.put("/api/events", json=event).status_code == 400
     assert resources["old"] == raw
+
+
+def test_weekly_count_budget_ignores_gap_slots():
+    raw = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    raw = (
+        raw.replace(b"20260301T", b"19400107T")
+        .replace(b"T090000", b"T023000")
+        .replace(b"T100000", b"T033000")
+        .replace(b"COUNT=6", b"COUNT=4096")
+    )
+    series = read(raw)
+    assert series.between(date(1940, 1, 1), date(1940, 1, 14))[0]["editor"]
+    assert b"SUMMARY:New" in series.rewrite("New")
+    assert not series.between(date(2026, 1, 1), date(2026, 1, 14))
