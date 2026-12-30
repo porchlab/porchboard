@@ -460,3 +460,24 @@ def test_remote_reconnect_and_all_day_recovery(tmp_path, monkeypatch, page):
         expect(all_day).to_be_checked()
         all_day.uncheck()
         expect(page.locator("dialog [name=end]")).to_have_value("2026-03-30T10:00")
+
+
+def test_focus_after_remote_sharing_and_member_changes(tmp_path, monkeypatch, page):
+    from fake_dav import ENDPOINT, share
+    from test_access import login
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    with serve(app) as url:
+        signin(page, url, guest)
+        event = page.locator(".event").filter(has_text="Move")
+        event.focus()
+        state = manager.get(ENDPOINT + "?discover").json
+        assert share(manager, state, "Blue", "Classes").status_code == 200
+        tick(page, 20)
+        expect(page.locator("#sync")).to_contain_text("Classes")
+        expect(event).to_be_focused()
+        manager.post("/api/members", json={"name": "Oak", "color": "#aa2211"})
+        tick(page, 10)
+        expect(page.locator("#members")).to_contain_text("Oak")
+        expect(event).to_be_focused()

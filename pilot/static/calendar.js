@@ -98,14 +98,16 @@ function range() {
   return [add(anchor, -day(anchor).getUTCDay()), view.value === 'Month' ? 42 : 7];
 }
 
-let calendarState, filter = null;
+let calendarState, displacedFocus, filter = null;
 function who(item) {
   return members.filter(person => item.member_ids.includes(person.id)).map(p => p.name).join(', ') || 'Everyone';
 }
 
 function render(previousFocus) {
   // Preserve focus by event identity and date, independent of sorting.
-  const focused = document.activeElement === document.body ? previousFocus : document.activeElement?.dataset.calendarFocus;
+  const focused = document.activeElement === document.body
+    ? previousFocus || displacedFocus : document.activeElement?.dataset.calendarFocus;
+  displacedFocus = undefined;
   const scroll = $('#upcoming').scrollLeft;
   const [start, count] = range();
   const days = $('#days');
@@ -244,6 +246,10 @@ function refreshActive() {
 }
 
 function invalidateSchedule(preserve = true) {
+  if (!preserve) displacedFocus = undefined;
+  else if (document.activeElement?.closest('#days,#members,#upcoming')) {
+    displacedFocus = document.activeElement.dataset.calendarFocus;
+  }
   events = [];
   calendarState = null;
   for (const id of ['#details','#empty','#sync','#upcoming','#days','#members']) $(id).replaceChildren();
@@ -467,6 +473,7 @@ function clearCalendar(error, temporary = false) {
     generation++;
     clearTimeout(timer);
     reconnectFocus = false;
+    displacedFocus = undefined;
     if (!temporary) {
       wake = undefined;
       failures = 0;
@@ -682,7 +689,7 @@ async function checkSession(refresh = false) {
       if (!renew(settings, requestedAt)) return;
       if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
       if (settings.session !== displayed?.session || settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
-          JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
+          JSON.stringify(people) !== JSON.stringify(members)) await load(focus, true, true);
       else if (refresh) refreshActive();
     } catch {
       if (token === generation && !locked && epoch === foregroundEpoch) planRefresh(true);
