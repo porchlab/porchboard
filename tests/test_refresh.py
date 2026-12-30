@@ -1,0 +1,196 @@
+"""Exercise two independent browser cookies and the simulated calendar clock."""
+
+from contextlib import contextmanager
+from threading import Thread
+
+from conftest import serve
+from playwright.sync_api import expect
+from test_sync import entry, household_calendar
+from werkzeug.serving import make_server
+
+from pilot import create_app
+
+
+def signin(page, url, code):
+    page.clock.install(time="2026-03-30T12:00:00Z")
+    page.clock.pause_at("2026-03-30T12:01:00Z")
+    page.goto(url)
+    page.get_by_label("Household access code").fill(code)
+    page.get_by_text("Sign in", exact=True).click()
+    expect(page.locator(".event")).to_have_count(4)
+
+
+def tick(page, seconds):
+    with page.expect_response("**/api/events?*"):
+        page.clock.fast_forward(seconds * 1000 + 10)
+    # Wait for the browser to consume the response and schedule its next read.
+    page.wait_for_function(
+        "!document.querySelector('#days').inert && !document.querySelector('#status').textContent",
+        polling=20,
+    )
+
+
+def test_two_sessions(tmp_path, monkeypatch, page, browser):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    other = browser.new_context()
+    try:
+        peer = other.new_page()
+        peer.set_default_timeout(3000)
+        with serve(app) as url:
+            signin(page, url, owner)
+            signin(peer, url, guest)
+            assert (
+                peer.context.cookies()[0]["value"] != page.context.cookies()[0]["value"]
+            )
+            peer.locator("#members").get_by_text("River").click()
+            page.locator("#create").click()
+            page.get_by_label("Event title").fill("Park")
+            page.locator("dialog input[name=start]").fill("2026-03-30T15:00")
+            page.locator("dialog input[name=end]").fill("2026-03-30T16:00")
+            page.locator("dialog .primary").click()
+            own = page.locator(".event").filter(has_text="Park")
+            expect(own).to_have_count(1)
+            for title in ("Park", "Library"):
+                if title == "Library":
+                    own.click()
+                    page.get_by_label("Event title").fill(title)
+                    page.locator("dialog .primary").click()
+                    expect(page.locator(".event").filter(has_text=title)).to_have_count(
+                        1
+                    )
+                tick(peer, 20)
+                expect(peer.locator(".event").filter(has_text=title)).to_have_count(1)
+                expect(
+                    peer.locator("#upcoming button").filter(has_text=title)
+                ).to_have_count(1)
+                expect(peer.locator(".event")).to_have_count(3)
+            page.locator(".event").filter(has_text="Library").click()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.locator("#remove").click()
+            expect(page.locator(".event")).to_have_count(4)
+            tick(peer, 20)
+            expect(peer.locator(".event")).to_have_count(2)
+            expect(peer.locator("#upcoming")).not_to_contain_text("Library")
+            server.files["green"]["new.ics"] = entry("external", "Apple change")
+            tick(peer, 20)
+            expect(
+                peer.locator(".event").filter(has_text="Apple change")
+            ).to_have_count(1)
+            peer.locator("#signout").click()
+            expect(peer.locator("#signin")).to_be_visible()
+            sent = []
+            peer.on("request", lambda req: sent.append(req.url))
+            peer.clock.fast_forward(150000)
+            peer.evaluate(
+                "window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'))"
+            )
+            peer.wait_for_timeout(100)
+            assert not sent
+    finally:
+        other.close()
+
+
+def test_suspended_draft_and_offline_return(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.locator("#members").get_by_text("River").click()
+        page.locator("#view").select_option("Week")
+        expect(page.locator("#days section")).to_have_count(7)
+        page.locator(".event").filter(has_text="Move").click()
+        title = page.get_by_label("Event title")
+        title.fill("My open draft")
+        page.context.set_offline(True)
+        expect(page.locator("#editorState")).to_contain_text("Offline")
+        page.locator("dialog .primary").click()
+        expect(page.locator("dialog [role=alert]")).to_contain_text("No change sent")
+        assert not server.mutations
+        page.evaluate("""Object.defineProperty(document,'hidden',{value:true,configurable:true});
+            document.dispatchEvent(new Event('visibilitychange'))""")
+        requests = len(server.calls)
+        page.clock.fast_forward(135000)
+        expect(page.locator("main")).to_be_hidden()
+        assert len(server.calls) == requests
+        server.files["green"]["two.ics"] = entry("two", "After sleep", v=2)
+        del server.files["green"]["one.ics"]
+        page.context.set_offline(False)
+        page.evaluate("""delete document.hidden;
+            document.dispatchEvent(new Event('visibilitychange'))""")
+        expect(title).to_be_visible()
+        expect(title).to_have_value("My open draft")
+        expect(page.locator("#view")).to_have_value("Week")
+        expect(page.locator(".event")).to_have_count(1)
+        expect(page.locator("#upcoming")).to_contain_text("After sleep")
+        expect(page.locator("#members [aria-pressed=true]")).to_have_text("River")
+        page.locator("dialog .primary").click()
+        expect(page.locator("#comparison")).to_contain_text("After sleep")
+        assert not server.mutations
+        page.locator("#cancel").click()
+        expect(page.locator(".event")).to_have_count(1)
+        tick(page, 20)
+        expect(page.locator(".event")).to_have_count(1)
+
+
+def test_transient_provider_backoff_and_foreground(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+        page.locator(".event").filter(has_text="Move").click()
+        title = page.get_by_label("Event title")
+        title.fill("Unsubmitted")
+        server.failures["green"] = 503
+        tick(page, 20)
+        expect(page.locator("#sync")).to_contain_text("Stale")
+        expect(page.locator("#editorState")).to_contain_text("5 seconds")
+        tick(page, 5)
+        expect(page.locator("#connectionState")).to_contain_text("10 seconds")
+        count = len(server.queries)
+        page.clock.fast_forward(8000)
+        assert len(server.queries) == count
+        server.failures.clear()
+        server.files["green"]["two.ics"] = entry("two", "Renewed", v=2)
+        tick(page, 2)
+        expect(page.locator("#connectionState")).to_be_empty()
+        expect(page.locator("#days")).to_contain_text("Renewed")
+        expect(title).to_have_value("Unsubmitted")
+        page.locator("#cancel").click()
+        del server.files["green"]["one.ics"]
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator(".event")).to_have_count(3)
+        server.password = "revoked"
+        tick(page, 20)
+        expect(page.locator("#setup")).to_contain_text("Reconnect iCloud")
+        expect(page.locator(".event")).to_have_count(0)
+
+
+@contextmanager
+def running_server(app, port=0):
+    server = make_server("127.0.0.1", port, app, threaded=True)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_service_restart_reconciles_missed_delete(tmp_path, monkeypatch, page):
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with running_server(app) as port:
+        signin(page, f"http://127.0.0.1:{port}", owner)
+        page.locator("#create").click()
+        page.get_by_label("Event title").fill("Recover me")
+    page.clock.fast_forward(20001)
+    expect(page.locator("#status")).to_contain_text("unavailable")
+    expect(page.locator("dialog")).to_be_hidden()
+    del server.files["green"]["two.ics"]
+    with running_server(create_app(directory=tmp_path), port):
+        tick(page, 5)
+        expect(page.get_by_label("Event title")).to_have_value("Recover me")
+        expect(page.locator(".event")).to_have_count(3)
+        page.locator("#cancel").click()
+        expect(page.locator(".event")).to_have_count(3)
+        tick(page, 20)
+        expect(page.locator("#upcoming")).not_to_contain_text("Move")

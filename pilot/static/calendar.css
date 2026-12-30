@@ -53,3 +53,4 @@ input[type=color] { width:6rem; padding:.25rem }
 #remove { color:var(--danger) }
 dialog button { margin:.25rem .15rem .25rem 0 }
 dialog label, dialog input, dialog select { min-width:0; width:100% }
+#connectionState:not(:empty), #editorState:not(:empty) { padding:.6rem .85rem; border:1px solid var(--line); color:var(--danger); border-radius:.7rem; margin:.6rem 0 }

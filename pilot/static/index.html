@@ -48,6 +48,7 @@
     </div>
     <p id="zoneWarning" role="alert"></p>
     <p id="setup"></p>
+    <div id="connectionState" role="status"></div>
     <p id="pendingDraft" hidden role="status">Draft hidden while access is unconfirmed. Refresh to recover it before adding another event.</p>
     <nav aria-label="Calendar">
       <button id="previous" aria-label="Previous period">‹</button>
@@ -82,6 +83,7 @@
       <label>Start<input name="start" type="datetime-local" required></label>
       <label>End<input name="end" type="datetime-local" required></label>
       <div id="scope"></div>
+      <div id="editorState" role="status"></div>
       <p role="alert"></p>
       <div id="comparison"></div>
       <button type="button" id="remove" hidden>Delete</button>

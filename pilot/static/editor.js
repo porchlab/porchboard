@@ -178,6 +178,10 @@ export function eventEditor(api, refresh, verify) {
     const context = active;
     if (!context || context.saving || context.readOnly) return;
     const {item,opened} = context;
+    if (!opened.fictional && !navigator.onLine) {
+      alert.textContent = 'Offline. No change sent. Retry when connected.';
+      return;
+    }
     if (deleting && (!item || opened.fictional || !window.confirm(
       'Delete '+(item.series ? 'the entire series' : 'this event')+' “'+item.title+'” from '+item.calendar+' in iCloud?'))) return;
     const draft = {
@@ -244,5 +248,5 @@ export function eventEditor(api, refresh, verify) {
   dialog.oncancel = event => { event.preventDefault(); cancel(); };
   form.onsubmit = event => { event.preventDefault(); void save(false); };
   $('#remove').onclick = () => save(true);
-  return {open,close,suspend,resume,verifySession};
+  return {open,close,suspend,resume,verifySession, saving:() => !!active?.saving};
 }

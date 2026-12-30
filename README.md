@@ -224,3 +224,28 @@ will only check the original destination. It never automatically repeats
 the create. Check Apple Calendar for moves or deletions before starting
 another create. Drafts are held in memory.
 Closing the page, losing household access or signing out clears them.
+
+### Refresh across devices
+
+The pilot target is **60 seconds** from a confirmed PorchBoard change, or
+from a change becoming readable through CalDAV, to the updated schedule and
+upcoming list in another active browser. This assumes a visible, online tab
+with a responsive household server and provider. Apple Calendar's own upload
+and fetch schedules are outside this interval.
+
+A healthy view checks the current range and upcoming week 20 seconds after
+each refresh finishes. Returning to the foreground or coming back online
+requests a fresh check immediately. A temporary failure displays a warning
+and retries after 5, 10, 20, 40 and then 60 seconds. A successful read resets
+the delay. Use **Refresh** to check sooner. If iCloud access has expired, a
+manager can open connection settings to reconnect the account. The pilot
+keeps checking household authorization separately.
+
+Keep the tab open while editing. The selected day, view, filter and draft
+stay local during refresh. A background change never silently replaces a
+draft's original version. A save while offline is blocked. After reconnecting,
+review the draft and submit it yourself. There is no background write queue.
+A temporary lock hides household data and only resumes a draft after verifying
+the same session and calendar access. Sign-out clears the view and stops
+refreshes. Run the simulated two-browser scenarios with
+`uv run --locked python -m pytest tests/test_refresh.py`.
