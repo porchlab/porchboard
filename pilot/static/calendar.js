@@ -98,12 +98,17 @@ function range() {
   return [add(anchor, -day(anchor).getUTCDay()), view.value === 'Month' ? 42 : 7];
 }
 
-let calendarState, filter = null;
+let calendarState, displacedFocus, filter = null;
 function who(item) {
   return members.filter(person => item.member_ids.includes(person.id)).map(p => p.name).join(', ') || 'Everyone';
 }
 
-function render() {
+function render(previousFocus) {
+  // Preserve focus by event identity and date, independent of sorting.
+  const focused = document.activeElement === document.body
+    ? previousFocus || displacedFocus : document.activeElement?.dataset.calendarFocus;
+  displacedFocus = undefined;
+  const scroll = $('#upcoming').scrollLeft;
   const [start, count] = range();
   const days = $('#days');
   days.hidden = $('#sync').hidden = false;
@@ -112,15 +117,17 @@ function render() {
   $('h1').textContent = format(focus, {month:'long', year:'numeric'});
   const visible = events.filter(item => !filter || item.member_ids.includes(filter));
   const choose = id => {
-    if (loading || !calendarState) return;
+    if ((loading && !background) || !calendarState) return;
     filter = id;
     render();
     $('#members [aria-pressed=true]')?.focus();
   };
   const all = button('Everyone', () => choose(null));
+  all.dataset.calendarFocus = 'all';
   all.setAttribute('aria-pressed', String(!filter));
   $('#members').replaceChildren(all,...members.map(member => {
     const label = button('', () => choose(member.id));
+    label.dataset.calendarFocus = 'member-'+member.id;
     label.setAttribute('aria-pressed', String(filter === member.id));
     const swatch = document.createElement('i');
     swatch.style.backgroundColor = member.color;
@@ -141,9 +148,15 @@ function render() {
     now = new Date().toLocaleString('sv-SE',{timeZone:activeZone}).replace(' ','T');
   } catch { /* The time-zone warning remains visible on older devices. */ }
   const upcoming = (calendars.length ? visible : []).filter(e => e.start < add(today,7) && (e.end > now || e.start >= now));
-  $('#upcoming').replaceChildren(...upcoming.map(e => button(
+  const identity = (e,area) => JSON.stringify([area,e.source,e.uid,e.recurrence_id]);
+  $('#upcoming').replaceChildren(...upcoming.map(e => {
+    const appointment = button(
     format(e.start.slice(0,10),{month:'short',day:'numeric'})+' · '+(e.all_day ? 'All day' : e.start.slice(11,16))+' '+(e.title || 'Untitled')+' · '+e.calendar,
-    () => openEditor(e))));
+    () => openEditor(e));
+    appointment.dataset.calendarFocus = identity(e,'upcoming');
+    return appointment;
+  }));
+  $('#upcoming').scrollLeft = scroll;
   if (!upcoming.length) $('#upcoming').textContent = incomplete ? 'Upcoming schedule incomplete.' : 'No upcoming events.';
   let total = 0;
   for (let i=0; i<count; i++) {
@@ -158,19 +171,29 @@ function render() {
       view.value = 'Agenda';
       load(date);
     }, 'date');
+    link.dataset.calendarFocus = date;
     cell.append(link);
     for (const item of rows) {
       const when = item.all_day ? 'All day' : item.start.slice(0,10) < date ? 'Continues' : item.start.slice(11,16);
       const entry = button(when + ' ' + (item.title || 'Untitled'), () => openEditor(item), 'event');
+      entry.dataset.calendarFocus = identity(item,date);
       cell.append(entry);
     }
     days.append(cell);
+  }
+  if (focused) {
+    const next = Array.from(document.querySelectorAll('[data-calendar-focus]'))
+      .find(control => control.dataset.calendarFocus === focused);
+    (next || $('#view')).focus({preventScroll:true});
   }
   $('#empty').textContent = total || incomplete ? '' : 'No events in this view.';
 }
 
 const {clear:clearSharing, refreshMembers} = sharing(api, button, () => members);
+let reconnectFocus = false;
 function hideManager() {
+  if (document.activeElement === $('#reconnectSettings')) reconnectFocus = true;
+  $('#reconnectSettings').hidden = true;
   $('#manage').hidden = true;
   $('#manage').open = false;
   clearSharing();
@@ -192,17 +215,56 @@ function renew(settings, requestedAt) {
 }
 
 let loading = false, verifyAfterLoad = false, displayed;
+let timer, failures = 0, background = false, wake, refreshQueued = false;
+
+function notice(message = '') {
+  $('#connectionState').textContent = $('#editorState').textContent = message;
+}
+
+function planRefresh(failed = false) {
+  clearTimeout(timer);
+  if (!wake && (!displayed || displayed.fictional)) return;
+  const seconds = failed ? Math.min(60, 5 * 2 ** Math.min(4, failures++)) : 20;
+  if (!failed) failures = 0;
+  if (!navigator.onLine) notice('Offline · Schedule may be stale. Changes will not be sent.');
+  else if (failed) notice('Schedule may be stale. Retrying in '+seconds+' seconds.');
+  else notice();
+  if (!document.hidden) timer = setTimeout(refreshActive, seconds * 1000);
+}
+
+function refreshActive() {
+  if (document.hidden || (!wake && (!displayed || displayed.fictional))) return;
+  if (loading) { refreshQueued = true; return; }
+  if (!navigator.onLine) { planRefresh(true); return; }
+  if (editor.saving()) {
+    clearTimeout(timer);
+    timer = setTimeout(refreshActive, 1000);
+    return;
+  }
+  if (!locked && Date.now() >= validUntil) return lockCalendar();
+  void load(wake?.focus || focus, true, true);
+}
+
 function invalidateSchedule(preserve = true) {
+  // Return focus from read-only details before removing their opener.
+  if (preserve) editor.suspend();
+  else editor.close();
+  if (!preserve) displacedFocus = undefined;
+  else if (document.activeElement?.closest('#days,#members,#upcoming')) {
+    displacedFocus = document.activeElement.dataset.calendarFocus;
+  }
   events = [];
   calendarState = null;
   for (const id of ['#details','#empty','#sync','#upcoming','#days','#members']) $(id).replaceChildren();
-  if (preserve) editor.suspend();
-  else editor.close();
 }
 
-async function load(date, retryConflict = true) {
+async function load(date, retryConflict = true, automatic = false) {
+  clearTimeout(timer);
   loading = true;
-  $('#days').inert = true;
+  $('#days').setAttribute('aria-busy','true');
+  const recovering = !!wake || locked;
+  background = automatic && !recovering;
+  $('#days').inert = !background;
   if (locked) {
     // Neither old authorization probes nor the old deadline apply to a replacement cookie.
     locked = false;
@@ -213,14 +275,26 @@ async function load(date, retryConflict = true) {
   }
   const requestedAt = Date.now();
   focus = date || today;
-  $('#create').disabled = true;
+  $('#create').disabled = !background;
   const token = ++generation;
   const requestedView = view.value;
-  let fictional = false;
-  status.textContent = 'Opening calendar…';
+  let fictional = false, verifiedSession;
+  if (recovering) {
+    status.textContent = 'Checking access…';
+    $('#verifySession').setAttribute('aria-disabled','true');
+  }
+  else if (!background) status.textContent = 'Opening calendar…';
   try {
     const settings = await api('settings');
     if (token !== generation) return;
+    verifiedSession = settings.session;
+    if (wake?.session && settings.session !== wake.session) {
+      editor.close();
+      wake = undefined;
+      if (automatic) return lockCalendar();
+      date = undefined;
+      filter = null;
+    }
     if (!renew(settings, requestedAt)) return;
     fictional = !!settings.fictional;
     let zoneWarning = '';
@@ -248,12 +322,16 @@ async function load(date, retryConflict = true) {
     }
     if (schedule.conflict) {
       invalidateSchedule();
-      if (retryConflict) return load(date,false);
+      if (retryConflict) return load(date,false,automatic);
     }
+    let hiddenFocus;
     if (schedule.unavailable && calendarState?.calendars?.length) {
       // The server may have committed a revocation before the response
       // was lost. Revalidate before reusing any browser-held data.
+      background = false;
       verifyAfterLoad = true;
+      editor.suspend();
+      hiddenFocus = document.activeElement?.closest('#days,#dashboard') && document.activeElement.dataset.calendarFocus;
       $('#days').hidden = $('#dashboard').hidden = $('#sync').hidden = true;
     }
     // Drain focus changes before rendering. Coalesce bursts and fail closed
@@ -266,13 +344,13 @@ async function load(date, retryConflict = true) {
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
       if (current.session !== settings.session || current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision || current.visibility !== settings.visibility) {
-        return load(date);
+        return load(date, true, automatic);
       }
     }
     locked = false;
     activeZone = settings.timezone;
     $('#zoneWarning').textContent = zoneWarning;
-    if (schedule.timezone && schedule.timezone !== activeZone) return load(date);
+    if (schedule.timezone && schedule.timezone !== activeZone) return load(date, true, automatic);
     if (schedule.unavailable && calendarState?.calendars?.length &&
         displayed?.start === start && displayed.stop === add(start,count) &&
         displayed.session === settings.session && displayed.zone === activeZone && displayed.revision === settings.revision && displayed.visibility === settings.visibility &&
@@ -288,7 +366,7 @@ async function load(date, retryConflict = true) {
     if (!members.some(p => p.id === filter)) filter = null;
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
-    render();
+    render(hiddenFocus);
     displayed = {focus, session:settings.session, expiresAt, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
     editor.resume(schedule, displayed, members);
     $('#signin').hidden = true;
@@ -304,11 +382,31 @@ async function load(date, retryConflict = true) {
       : settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
       ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
       : 'No calendars shared yet. Ask a manager to set up your household.';
-    $('#create').hidden = !settings.fictional && !schedule.calendars?.some(c => c.editable);
+    const canCreate = settings.fictional || schedule.calendars?.some(c => c.editable);
+    if (!canCreate && document.activeElement === $('#create')) $('#view').focus();
+    $('#create').hidden = !canCreate;
     $('#create').disabled = false;
     $('main').hidden = false;
+    if ($('#recovery').contains(document.activeElement)) {
+      (document.activeElement === $('#exitSession') ? $('#signout') : $('#view')).focus();
+    }
+    $('#recovery').hidden = true;
     status.textContent = '';
-    if (schedule.unavailable) status.append(button('Retry', () => load(focus)));
+    const retry = $('#retrySchedule');
+    if (!schedule.unavailable && document.activeElement === retry) $('#refresh').focus();
+    retry.hidden = !schedule.unavailable;
+    wake = undefined;
+    if (!fictional) {
+      planRefresh(schedule.unavailable || schedule.calendars?.some(c => c.stale));
+      const reconnect = $('#reconnectSettings');
+      const needsReconnect = schedule.reconnect && settings.role === 'manager';
+      if (!needsReconnect && document.activeElement === reconnect) $('#refresh').focus();
+      reconnect.hidden = !needsReconnect;
+      if (reconnectFocus && document.activeElement === document.body) {
+        (needsReconnect ? reconnect : $('#refresh')).focus();
+      }
+      reconnectFocus = false;
+    }
   } catch (error) {
     if (token !== generation) return;
     if (error.status === 422 && fictional) {
@@ -323,11 +421,22 @@ async function load(date, retryConflict = true) {
       status.append(button('Retry', () => { view.value = requestedView; load(date); }));
       return;
     }
+    // Initial navigation can encounter a server restart before the first
+    // schedule. Retry the read, never a rejected sign-in or a mutation.
+    if (!fictional && !displayed && !wake && (!error.status || error.status >= 500)) {
+      wake = {session:verifiedSession, focus:date};
+    }
     lockCalendar(true);
   } finally {
     if (token === generation) {
-      loading = false;
+      loading = background = false;
+      if (refreshQueued) {
+        refreshQueued = false;
+        clearTimeout(timer);
+        timer = setTimeout(refreshActive, 0);
+      }
       $('#days').inert = false;
+      $('#days').setAttribute('aria-busy','false');
       verifyAfterLoad = false;
     }
   }
@@ -336,11 +445,15 @@ async function load(date, retryConflict = true) {
 function lockCalendar(unavailable = false) {
   const remaining = expiresAt - Date.now();
   if (remaining <= 0) return clearCalendar({status:401});
+  if (displayed?.session) wake = {session:displayed.session, focus:focus || displayed.focus};
   clearCalendar({}, true);
   locked = true;
+  if (wake) planRefresh(true);
   if (Number.isFinite(remaining)) expiryTimer = setTimeout(() => clearCalendar({status:401}), remaining);
+  $('#lockedOffline').hidden = navigator.onLine;
   status.textContent = (unavailable ? 'Household server unavailable. ' : '') + 'Session unverified. Private calendar hidden. ';
-  status.append(button('Verify session', () => load()), button('Sign out', $('#signout').onclick));
+  $('#verifySession').removeAttribute('aria-disabled');
+  $('#recovery').hidden = false;
 }
 
 const sessionChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('porch-session') : null;
@@ -359,7 +472,17 @@ let memberSubmission;
 
 function clearCalendar(error, temporary = false) {
     generation++;
-    loading = verifyAfterLoad = false;
+    clearTimeout(timer);
+    reconnectFocus = false;
+    displacedFocus = undefined;
+    if (!temporary) {
+      wake = undefined;
+      failures = 0;
+      $('#recovery').hidden = true;
+    }
+    notice();
+    loading = background = verifyAfterLoad = refreshQueued = false;
+    $('#days').removeAttribute('aria-busy');
     sessionVersion++;
     locked = false;
     if (error.status === 401) {
@@ -396,16 +519,29 @@ function move(n) {
 $('#previous').onclick = () => move(-1);
 $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
-$('#refresh').onclick = () => load(focus);
+$('#verifySession').onclick = () => { if (!loading && locked) void load(wake?.focus); };
+$('#exitSession').onclick = () => $('#signout').click();
+$('#retrySchedule').onclick = $('#refresh').onclick = () => load(focus);
+$('#reconnectSettings').onclick = () => {
+  if ($('#manage').hidden) return;
+  $('#manage').open = true;
+  $('#appleId').focus();
+};
 view.onchange = () => load(focus);
-const editor = eventEditor(api, async (date,createdFor) => {
+const editor = eventEditor(api, async (date,createdFor,opener) => {
+  const session = displayed?.session;
   if (createdFor !== undefined && filter && filter !== createdFor) filter = null;
   invalidateSchedule(false);
   await load(date);
+  if (opener && session && session === displayed?.session && document.activeElement === document.body) {
+    const control = Array.from(document.querySelectorAll('[data-calendar-focus]'))
+      .find(node => node.dataset.calendarFocus === opener && node.getClientRects().length && !node.disabled);
+    (control || $('#view')).focus({preventScroll:true});
+  }
 }, () => { if (displayed && !displayed.fictional) void checkSession(); });
 
 function openEditor(item) {
-  if (loading || !displayed || !calendarState) return;
+  if ((loading && !background) || !displayed || !calendarState) return;
   const choices = (calendarState.calendars || []).filter(c => c.editable).map(c => ({
     ...c, person:members.find(member => member.id === c.member)?.name || 'Everyone'
   }));
@@ -512,10 +648,11 @@ let foregroundEpoch = 0;
 function foreground() {
   foregroundEpoch++;
   hideManager();
-  void checkSession();
+  if (wake && locked) return refreshActive();
+  void checkSession(true);
 }
 
-async function checkSession() {
+async function checkSession(refresh = false) {
   const epoch = foregroundEpoch;
   if (loading) {
     // Verification will run after navigation. Do not leave discovery data
@@ -523,6 +660,7 @@ async function checkSession() {
     hideManager();
     if (!$('main').hidden && !$('#account').hidden && Date.now() >= validUntil) return lockCalendar();
     verifyAfterLoad = true;
+    if (refresh) refreshQueued = true;
     return;
   }
   if (locked) {
@@ -544,17 +682,41 @@ async function checkSession() {
     if (requestedAt >= validUntil) return lockCalendar();
     try {
       const [settings, people] = await Promise.all([api('settings'), api('members')]);
-      if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
+      if (token !== generation || epoch !== foregroundEpoch) return;
+      if (settings.order < lastVerified) {
+        if (refresh) refreshActive();
+        return;
+      }
       if (!renew(settings, requestedAt)) return;
       if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
       if (settings.session !== displayed?.session || settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
-          JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
-    } catch { /* api clears an invalid session */ }
+          JSON.stringify(people) !== JSON.stringify(members)) await load(focus, true, true);
+      else if (refresh) refreshActive();
+    } catch {
+      if (token === generation && !locked && epoch === foregroundEpoch) planRefresh(true);
+    }
   }
 }
-window.addEventListener('pagehide', () => clearCalendar({}));
-window.addEventListener('pageshow', e => { if (e.persisted) load(); });
+window.addEventListener('pagehide', e => {
+  if (e.persisted && (displayed?.session || wake)) {
+    lockCalendar();
+    clearTimeout(timer);
+  } else clearCalendar({});
+});
+window.addEventListener('pageshow', e => { if (e.persisted) load(wake?.focus,true,true); });
 window.addEventListener('focus', foreground);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) foreground(); });
-setInterval(checkSession, 30000);
+window.addEventListener('online', () => {
+  $('#lockedOffline').hidden = true;
+  foreground();
+});
+window.addEventListener('offline', () => {
+  $('#lockedOffline').hidden = false;
+  if (displayed?.session || wake) planRefresh(true);
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearTimeout(timer);
+  else foreground();
+});
+// Maintain household access independently of provider retry intervals.
+setInterval(() => { if (!loading && !document.hidden) void checkSession(); }, 30000);
 load();

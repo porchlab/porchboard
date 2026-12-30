@@ -10,6 +10,11 @@
 <body>
   <header><strong>PorchBoard</strong><span id="source"></span></header>
   <p id="status" role="status">Opening calendar…</p>
+  <div id="recovery" hidden>
+    <p id="lockedOffline" role="status" hidden>Offline. Reconnect to check your session.</p>
+    <button id="verifySession">Verify session</button>
+    <button id="exitSession">Sign out</button>
+  </div>
   <form id="signin" hidden>
     <label>Household access code<input name="code" type="password" autocomplete="off" required></label>
     <button class="primary">Sign in</button>
@@ -48,6 +53,9 @@
     </div>
     <p id="zoneWarning" role="alert"></p>
     <p id="setup"></p>
+    <button id="retrySchedule" hidden>Retry</button>
+    <button id="reconnectSettings" hidden>Open connection settings</button>
+    <div id="connectionState" role="status"></div>
     <p id="pendingDraft" hidden role="status">Draft hidden while access is unconfirmed. Refresh to recover it before adding another event.</p>
     <nav aria-label="Calendar">
       <button id="previous" aria-label="Previous period">‹</button>
@@ -57,7 +65,7 @@
         <option>Agenda</option><option>Week</option><option>Month</option>
       </select>
       <button id="refresh">Refresh</button>
-      <button class="primary" id="create">Add event</button>
+      <button class="primary" id="create" data-calendar-focus="create">Add event</button>
     </nav>
     <h1></h1>
     <div id="members"></div>
@@ -82,6 +90,7 @@
       <label>Start<input name="start" type="datetime-local" required></label>
       <label>End<input name="end" type="datetime-local" required></label>
       <div id="scope"></div>
+      <div id="editorState" role="status"></div>
       <p role="alert"></p>
       <div id="comparison"></div>
       <button type="button" id="remove" hidden>Delete</button>
