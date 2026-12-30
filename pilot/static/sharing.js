@@ -1,5 +1,5 @@
 // Credentials are sent once to the same-origin server. No browser storage.
-export function sharing(api, button, changed) {
+export function sharing(api, button, people) {
   const comparable = title => title.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase();
   const get = id => document.getElementById(id);
   const panel = get('icloud');
@@ -55,13 +55,19 @@ export function sharing(api, button, changed) {
         toggle.append(edits, 'Allow household edits');
         const submit = document.createElement('button');
         submit.textContent = share ? 'Update sharing' : 'Share calendar';
-        row.append(label,toggle,submit);
+        const assigned = document.createElement('label');
+        const member = document.createElement('select');
+        member.add(new Option('Everyone',''));
+        for (const person of people()) member.add(new Option(person.name,person.id));
+        member.value = share?.member || '';
+        assigned.append('Member for this calendar',member);
+        row.append(label,assigned,toggle,submit);
         if (share?.edits && !calendar.writable) {
           row.append(' Editing is paused. Update sharing to remove the stored edit permission.');
         }
         row.onsubmit = e => {
           e.preventDefault();
-          run('/'+calendar.id,'PUT',{label:name.value,edits:edits.checked});
+          run('/'+calendar.id,'PUT',{label:name.value,edits:edits.checked,member:Number(member.value)||null});
         };
       }
       if (share) row.append(remove(share));
@@ -69,7 +75,10 @@ export function sharing(api, button, changed) {
     }
     for (const share of selected.values()) {
       const row = document.createElement('p');
-      row.append(share.label+' · '+share.id.slice(0,10)+' · Shared ',remove(share));
+      const unmatched = value.unmatched?.includes(share.id);
+      row.append(share.label+' · '+share.id.slice(0,10)+(unmatched
+        ? ' · Unmatched. Retry listing. If the address changed, stop sharing this entry and select the calendar again. '
+        : ' · Shared '),remove(share));
       list.append(row);
     }
   }
@@ -90,7 +99,6 @@ export function sharing(api, button, changed) {
       const result = await api('connection'+path, method, data);
       if (token !== sequence) return;
       render(result);
-      if (method !== 'GET') await changed();
     } catch (error) {
       if (token !== sequence) return;
       if (error.status === 409) {
@@ -101,10 +109,15 @@ export function sharing(api, button, changed) {
       if (error.status === 424) {
         login.reset();
         list.replaceChildren();
-        if (snapshot) render({...snapshot,calendars:[]});
+        if (!path && method === 'GET') {
+          notice.textContent = 'Check sharing before reconnecting.';
+          return;
+        }
+        await run();
+        if (sequence === token+1) notice.textContent = 'Reconnect with a fresh app-specific password.';
+        return;
       }
-      notice.textContent = error.status === 424 ? 'Reconnect with a fresh app-specific password.'
-        : error.status === 400 ? 'Check the account, app-specific password format or display name.'
+      notice.textContent = error.status === 400 ? 'Check the account, app-specific password format or display name.'
         : 'Could not confirm changes. Check sharing and retry.';
     } finally {
       if (token === sequence) panel.inert = false;
@@ -127,5 +140,12 @@ export function sharing(api, button, changed) {
     else clear();
   };
   clear();
-  return clear;
+  function refreshMembers() {
+    for (const field of list.querySelectorAll('select')) {
+      const previous = field.value;
+      field.replaceChildren(new Option('Everyone',''),...people().map(p => new Option(p.name,p.id)));
+      field.value = previous;
+    }
+  }
+  return {clear,refreshMembers};
 }

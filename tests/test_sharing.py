@@ -40,7 +40,8 @@ def test_connect_and_manage(tmp_path, monkeypatch, caplog):
     shared = share(client, state, "Green", "Garden", True).json
     key = shared["shared"][0]["id"]
     assert share(client, state, "Green", "Stale").status_code == 409
-    assert member.get(SCHEDULE).json["calendars"] == [dict(label="Garden", id=key)]
+    (visible,) = member.get(SCHEDULE).json["calendars"]
+    assert (visible["id"], visible["label"]) == (key, "Garden") and visible["editable"]
     assert (tmp_path / "provider.key").stat().st_mode & 0o777 == 0o600
     raw = (tmp_path / "household.sqlite").read_bytes()
     assert PASSWORD.encode() not in raw and ACCOUNT.encode() not in raw
@@ -57,7 +58,9 @@ def test_connect_and_manage(tmp_path, monkeypatch, caplog):
     assert failed.status_code == 424 and PASSWORD not in failed.text
     assert client.get(ENDPOINT).json["shared"] == shared["shared"]
     data = dict(
-        account=ACCOUNT, app_password=server.password, revision=shared["revision"]
+        account=ACCOUNT,
+        app_password=server.password,
+        revision=client.get(ENDPOINT).json["revision"],
     )
     server.principal = "/other/"
     assert client.post(ENDPOINT, json=data).status_code == 409

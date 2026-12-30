@@ -13,6 +13,13 @@ export async function api(path, method = 'GET', body) {
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     return await requestJSON(path, method, body, session, controller.signal, ++requestOrder);
+  } catch (error) {
+    if (session === sessionVersion && path.startsWith('connection') && (method !== 'GET' || path.includes('?discover')) &&
+        (!error.status || error.status >= 500)) {
+      invalidateSchedule();
+      void load(focus);
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -41,9 +48,16 @@ async function requestJSON(path, method, body, session, signal, order) {
     status.textContent = 'Access denied. Check your role and calendar permissions.';
   }
   const value = await response.json();
+  // A panel can close while the server is still changing sharing.
+  if (session === sessionVersion && path.startsWith('connection') &&
+      ([409,424].includes(response.status) || (response.ok && (method !== 'GET' || value.revision !== displayed?.revision || value.visibility !== displayed?.visibility)))) {
+    invalidateSchedule();
+    void load(focus);
+  }
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
     if (value.role !== 'manager') hideManager();
+    if (displayed && (value.revision !== displayed.revision || value.visibility !== displayed.visibility) && order >= lastVerified) invalidateSchedule();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
   }
@@ -73,23 +87,59 @@ function range() {
   return [add(anchor, -day(anchor).getUTCDay()), view.value === 'Month' ? 42 : 7];
 }
 
+let calendarState, filter = null;
+function who(item) {
+  return members.filter(person => item.member_ids.includes(person.id)).map(p => p.name).join(', ') || 'Everyone';
+}
+
 function render() {
   const [start, count] = range();
   const days = $('#days');
+  days.hidden = $('#sync').hidden = false;
   days.className = view.value === 'Agenda' ? '' : 'grid';
   days.replaceChildren();
   $('h1').textContent = format(focus, {month:'long', year:'numeric'});
-  $('#members').replaceChildren(...members.map(member => {
-    const label = document.createElement('span');
+  const visible = events.filter(item => !filter || item.member_ids.includes(filter));
+  const choose = id => {
+    if (loading || !calendarState) return;
+    filter = id;
+    render();
+    $('#members [aria-pressed=true]')?.focus();
+  };
+  const all = button('Everyone', () => choose(null));
+  all.setAttribute('aria-pressed', String(!filter));
+  $('#members').replaceChildren(all,...members.map(member => {
+    const label = button('', () => choose(member.id));
+    label.setAttribute('aria-pressed', String(filter === member.id));
     const swatch = document.createElement('i');
     swatch.style.backgroundColor = member.color;
     label.append(swatch, member.name);
     return label;
   }));
+  const calendars = calendarState.calendars || [];
+  const incomplete = calendarState.unavailable || calendarState.attention || calendars.some(c => !c.complete || c.stale);
+  $('#sync').replaceChildren(...calendars.map(c => {
+    const line = document.createElement('div');
+    line.textContent = c.label+' · '+(c.stale ? (c.complete ? 'Stale · ' : 'Incomplete · ') : '')+
+      (c.last_success ? 'Last synced '+new Date(c.last_success).toLocaleString() : 'Sync unavailable');
+    return line;
+  }));
+  $('#dashboard').hidden = !calendars.length;
+  let now = today+'T00:00:00';
+  try {
+    now = new Date().toLocaleString('sv-SE',{timeZone:activeZone}).replace(' ','T');
+  } catch { /* The time-zone warning remains visible on older devices. */ }
+  const upcoming = (calendars.length ? visible : []).filter(e => e.start < add(today,7) && (e.end > now || e.start >= now));
+  $('#upcoming').replaceChildren(...upcoming.map(e => button(
+    format(e.start.slice(0,10),{month:'short',day:'numeric'})+' · '+(e.all_day ? 'All day' : e.start.slice(11,16))+' '+(e.title || 'Untitled')+' · '+e.calendar,
+    () => openEditor(e))));
+  if (!upcoming.length) $('#upcoming').textContent = incomplete ? 'Upcoming schedule incomplete.' : 'No upcoming events.';
+  let total = 0;
   for (let i=0; i<count; i++) {
     const date = add(start, i);
-    const rows = events.filter(e => e.start < add(date, 1) &&
+    const rows = visible.filter(e => e.start < add(date, 1) &&
       (e.end > date+'T00:00:00' || (e.start === e.end && e.start.startsWith(date))));
+    total += rows.length;
     const cell = document.createElement('section');
     if (date === today) cell.className = 'today';
     const label = format(date, {weekday:'short', day:'numeric', month:'short'});
@@ -105,9 +155,10 @@ function render() {
     }
     days.append(cell);
   }
+  $('#empty').textContent = total || incomplete ? '' : 'No events in this view.';
 }
 
-const clearSharing = sharing(api, button, () => load(focus));
+const {clear:clearSharing, refreshMembers} = sharing(api, button, () => members);
 function hideManager() {
   $('#manage').hidden = true;
   $('#manage').open = false;
@@ -130,7 +181,16 @@ function renew(settings, requestedAt) {
 }
 
 let loading = false, verifyAfterLoad = false, displayed;
-async function load(date) {
+function invalidateSchedule() {
+  events = [];
+  calendarState = null;
+  for (const id of ['#details','#empty','#sync','#upcoming','#days','#members']) $(id).replaceChildren();
+  dialog.close();
+  form.reset();
+  editing = null;
+}
+
+async function load(date, retryConflict = true) {
   loading = true;
   $('#days').inert = true;
   if (locked) {
@@ -164,13 +224,24 @@ async function load(date) {
     focus = date || today;
     const [start, count] = range();
     const [people, schedule] = await Promise.all([
-      api('members'), api('events?start='+start+'&end='+add(start, count)).catch(error => {
+      api('members'), api('events?start='+start+'&end='+add(start, count)+(fictional ? '' : '&today='+today)).catch(error => {
         if (fictional || error.status === 401 || error.status === 403) throw error;
+        if (error.status === 409) return {conflict:true,unavailable:true,calendars:[],events:[]};
         // A slow provider must not block local disconnect and deselection.
         return {events:[], calendars:[], unavailable:true};
       })
     ]);
     if (token !== generation) return;
+    if (schedule.conflict) {
+      invalidateSchedule();
+      if (retryConflict) return load(date,false);
+    }
+    if (schedule.unavailable && calendarState?.calendars?.length) {
+      // The server may have committed a revocation before the response
+      // was lost. Revalidate before reusing any browser-held data.
+      verifyAfterLoad = true;
+      $('#days').hidden = $('#dashboard').hidden = $('#sync').hidden = true;
+    }
     // Drain focus changes before rendering. Coalesce bursts and fail closed
     // if foreground verification cannot settle within the request budget.
     const verificationDeadline = Date.now() + 30000;
@@ -180,18 +251,29 @@ async function load(date) {
       const started = Date.now();
       const current = await api('settings');
       if (token !== generation || !renew(current, started)) return;
-      if (current.timezone !== settings.timezone || current.role !== settings.role) {
+      if (current.timezone !== settings.timezone || current.role !== settings.role || current.revision !== settings.revision || current.visibility !== settings.visibility) {
         return load(date);
       }
     }
     locked = false;
     activeZone = settings.timezone;
     $('#zoneWarning').textContent = zoneWarning;
+    if (schedule.timezone && schedule.timezone !== activeZone) return load(date);
+    if (schedule.unavailable && calendarState?.calendars?.length &&
+        displayed?.start === start && displayed.stop === add(start,count) &&
+        displayed.zone === activeZone && displayed.revision === settings.revision && displayed.visibility === settings.visibility &&
+        displayed.today === today && displayed.role === settings.role) {
+      schedule.calendars = calendarState.calendars.map(c => ({...c, stale:true, editable:false}));
+      schedule.events = calendarState.events.map(e => ({...e, editor:null, reason:'Stale calendar. Refresh before editing.'}));
+    }
     members = people;
+    refreshMembers();
+    calendarState = schedule;
+    if (!members.some(p => p.id === filter)) filter = null;
     events = schedule.events.sort((a,b) => a.start.localeCompare(b.start));
     $('#source').textContent = (settings.fictional ? 'Fictional test data · ' : '') + settings.timezone;
     render();
-    displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count)};
+    displayed = {focus, view:view.value, fictional:settings.fictional, start, stop:add(start,count), zone:activeZone, revision:schedule.revision ?? settings.revision, visibility:schedule.visibility ?? settings.visibility, today, role:settings.role};
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
@@ -200,6 +282,7 @@ async function load(date) {
     if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
     if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;
     $('#setup').textContent = schedule.unavailable ? 'Schedule unavailable. Retry or check sharing in Household settings.'
+      : schedule.reconnect ? 'Reconnect iCloud in Household settings. Ask a manager for help.'
       : schedule.attention ? 'A calendar needs attention. A manager can check sharing in Household settings.'
       : settings.fictional || schedule.calendars?.length ? '' : settings.role === 'manager'
       ? 'No calendars shared yet. Open Household settings to choose the time zone, add members and connect iCloud.'
@@ -279,6 +362,9 @@ function clearCalendar(error) {
     editing = null;
     form.reset();
     events = members = [];
+    calendarState = null;
+    if (error.status === 401) filter = null;
+    for (const id of ['#details','#empty','#sync','#upcoming']) $(id).replaceChildren();
     $('#days').replaceChildren();
     $('#members').replaceChildren();
     $('#source').textContent = '';
@@ -294,14 +380,16 @@ function move(n) {
 $('#previous').onclick = () => move(-1);
 $('#next').onclick = () => move(1);
 $('#today').onclick = () => load();
+$('#refresh').onclick = () => load(focus);
 view.onchange = () => load(focus);
 let editing;
 function openEditor(item) {
   if (loading) return;
   editing = item && {...item, view_start:displayed.start, view_stop:displayed.stop};
   form.reset();
-  const fields = item?.editor || item;
-  const readOnly = !!item && (!item.editor || !!item.reason);
+  const fields = item?.calendar ? item : item?.editor || item;
+  const readOnly = !!item && (!!item.calendar || !item.editor || !!item.reason);
+  $('#details').textContent = item?.calendar ? item.calendar+' · '+who(item)+' · '+(item.reason ? 'Read-only' : 'Viewing only · provider permits edits') : '';
   $('dialog h2').textContent = readOnly ? 'Event details' : item?.series ? 'Edit whole series' : item ? 'Edit event' : 'New event';
   form.elements.title.value = fields?.title || '';
   for (const key of ['start','end']) {
@@ -321,7 +409,7 @@ let saving = false;
 dialog.oncancel = e => { if (saving) e.preventDefault(); };
 form.onsubmit = async e => {
   e.preventDefault();
-  if (saving || (editing && (!editing.editor || editing.reason))) return;
+  if (saving || (editing && (editing.calendar || !editing.editor || editing.reason))) return;
   saving = true;
   const draft = Object.fromEntries(new FormData(form));
   if (editing) Object.assign(draft, {resource:editing.resource, version:editing.version,
@@ -474,7 +562,7 @@ async function checkSession() {
       if (token !== generation || epoch !== foregroundEpoch || settings.order < lastVerified) return;
       if (!renew(settings, requestedAt)) return;
       if (settings.role === 'manager' && $('#role').textContent === 'manager') $('#manage').hidden = false;
-      if (settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
+      if (settings.revision !== displayed?.revision || settings.visibility !== displayed?.visibility || settings.timezone !== activeZone || settings.role !== $('#role').textContent ||
           JSON.stringify(people) !== JSON.stringify(members)) await load(focus);
     } catch { /* api clears an invalid session */ }
   }

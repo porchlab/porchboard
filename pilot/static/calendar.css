@@ -37,3 +37,9 @@ input[type=color] { width:6rem; padding:.25rem }
 #choices label:has([type=checkbox]) { display:flex; align-items:center; gap:.8rem }
 #choices [type=checkbox] { width:1.25rem; accent-color:var(--accent) }
 #icloud button { margin:.2rem .3rem .2rem 0 }
+#members [aria-pressed=true] { background:var(--accent); color:var(--paper) }
+#sync { display:flex; flex-wrap:wrap; gap:.25rem 1rem; color:var(--muted); font-size:.9rem; margin:.7rem 0 }
+#dashboard h2 { font:normal 1.3rem Georgia,serif; margin:.8rem 0 }
+#upcoming { display:flex; gap:.5rem; overflow:auto; padding:.25rem }
+#upcoming button { text-align:left; min-width:min(15rem,76vw); overflow-wrap:anywhere }
+#details { overflow-wrap:anywhere }
