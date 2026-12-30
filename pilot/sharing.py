@@ -63,6 +63,14 @@ def allowed(shared, collection):
     )
 
 
+def denied_lookup(client):
+    """Reclassify named denials under the writer lock before reusing data."""
+    if not client or not client.denied_paths:
+        return False
+    known = set(json.loads(provider()["lookups"]))
+    return not known.isdisjoint(map(household.digest, client.denied_paths))
+
+
 def reconcile_ids(client, identity, found, row):
     """Keep pre-normalization selection IDs, learning aliases from the same href."""
     if row is None:
@@ -78,6 +86,9 @@ def reconcile_ids(client, identity, found, row):
     def missing_selections():
         # Evaluate under the revision check's writer lock. The provider uses
         # canonical IDs while upgraded households may still use older keys.
+        if denied_lookup(client):
+            yield from shares()
+            return
         for selected in g.db.execute("SELECT id,canonical FROM shared"):
             if inaccessible(client, selected["canonical"] or selected["id"], found):
                 yield selected["id"]
@@ -87,6 +98,8 @@ def reconcile_ids(client, identity, found, row):
         # Calendar listing completeness is independent of the verified
         # principal and home links. Merge under the same revision lock.
         current = provider()
+        if denied_lookup(client):
+            raise caldav.Reconnect
         if client.identity and current["lookup_attempt"] <= row["attempt"]:
             # Only a complete listing can supersede an older observation.
             # Keep paths from newer partial responses that finished first.
@@ -183,18 +196,19 @@ def inaccessible(client, key, found):
 def observe(row, client, found):
     """Persist confirmed revocations even if the manager action later fails."""
     denied = [k for k in shares() if inaccessible(client, k, found)]
-    recheck(row["revision"], write=True, observation=(row, denied))
+    recheck(row["revision"], write=True, observation=(row, denied), client=client)
     with g.db:
+        revoked = denied_lookup(client)
         for key in shares():
-            if (
-                inaccessible(client, key, found)
-                and g.db.execute(
-                    "UPDATE shared SET applied=? WHERE id=? AND applied<?",
-                    (row["attempt"], key, row["attempt"]),
-                ).rowcount
-            ):
+            if (revoked or inaccessible(client, key, found)) and g.db.execute(
+                "UPDATE shared SET applied=? WHERE id=? AND applied<?",
+                (row["attempt"], key, row["attempt"]),
+            ).rowcount:
                 purge(key)
-        return revision()
+        result = revision()
+    if revoked:
+        raise caldav.Reconnect
+    return result
 
 
 def manager_discovery():
@@ -215,7 +229,9 @@ def revision():
     return row["revision"] if row else None
 
 
-def recheck(expected, *, write=False, observation=None, expected_zone=None):
+def recheck(
+    expected, *, write=False, observation=None, expected_zone=None, client=None
+):
     # Discovery runs outside SQLite's writer lock. Verify the session and
     # sharing snapshot again before returning private data or committing.
     g.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -239,7 +255,7 @@ def recheck(expected, *, write=False, observation=None, expected_zone=None):
                 and current["account"] == row["account"]
             ):
                 with g.db:
-                    for key in denied:
+                    for key in shares() if denied_lookup(client) else denied:
                         if g.db.execute(
                             "UPDATE shared SET applied=? WHERE id=? AND applied<?",
                             (row["attempt"], key, row["attempt"]),

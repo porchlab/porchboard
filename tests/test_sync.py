@@ -1460,3 +1460,41 @@ def test_overlapping_partial_lookup_retains_redirects(tmp_path, monkeypatch):
     db.close()
     assert all(household.digest(p) in lookups for p in ["/resolved/", "/newer/"])
     assert not client.get(SCHEDULE).json["events"]
+
+
+def test_lookup_learned_during_early_denial(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    manager = login(app, owner)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    waiting, release = Event(), Event()
+
+    def wrapped(url, method, *args):
+        if url.endswith("/root/") and not waiting.is_set():
+            waiting.set()
+            assert release.wait(5)
+            return (
+                403,
+                {},
+                b'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/newer/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>',
+            )
+        if url.endswith("/home/"):
+            return 301, {"location": "/newer/"}, b""
+        if url.endswith("/newer/"):
+            return 503, {}, b""
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(client.get, SCHEDULE)
+        assert waiting.wait(5)
+        assert manager.get(ENDPOINT + "?discover=1").status_code == 503
+        release.set()
+        result = pending.result().json
+        assert result["reconnect"] and not result["events"]
+    assert not client.get(SCHEDULE).json["events"]

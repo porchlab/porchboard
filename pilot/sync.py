@@ -129,9 +129,9 @@ def refresh(row, selected, windows, zone):
     try:
         client, found = sharing.discover(row)
     except caldav.Reconnect:
-        return {}, dict.fromkeys(selected, ("reconnect", {}))
+        return None, {}, dict.fromkeys(selected, ("reconnect", {}))
     except Unavailable:
-        return {}, dict.fromkeys(selected, ("stale", {}))
+        return None, {}, dict.fromkeys(selected, ("stale", {}))
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {
             key: pool.submit(fetch, client, found[key], windows, zone)
@@ -148,7 +148,7 @@ def refresh(row, selected, windows, zone):
                 results[key] = ("stale", {})
             else:
                 results[key] = ("denied", {})
-    return found, results
+    return client, found, results
 
 
 def overlaps(item, day):
@@ -266,18 +266,24 @@ def schedule():
             return dict(events=[], calendars=[])
         row = sharing.reserve()
         zone = timezone()
-    found, results = refresh(row, selected, windows, zone)
+    client, found, results = refresh(row, selected, windows, zone)
     denied = [
         k for k, (state, _) in results.items() if state in ("denied", "reconnect")
     ]
     sharing.recheck(
-        row["revision"], write=True, observation=(row, denied), expected_zone=zone
+        row["revision"],
+        write=True,
+        observation=(row, denied),
+        expected_zone=zone,
+        client=client,
     )
     now = datetime.now(UTC).isoformat()
     events = []
     calendars = []
     attention = reconnect = superseded = False
     with db:
+        if sharing.denied_lookup(client):
+            results = dict.fromkeys(selected, ("reconnect", {}))
         for key, share in selected.items():
             state, objects = results[key]
             # A timeout is not an authoritative access decision. It must

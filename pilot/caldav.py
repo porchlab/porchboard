@@ -443,6 +443,7 @@ class Client:
         parents = set()
 
         def deny_path(path):
+            self.denied_paths.add(path)
             # A diagnostic may refer to the collection or a resource inside it,
             # even if the listing omitted the owning calendar entirely.
             self.denied.add(digest(account + "\n" + path))
