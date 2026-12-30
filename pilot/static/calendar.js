@@ -130,11 +130,14 @@ async function load(date) {
   focus = date || today;
   $('#create').disabled = true;
   const token = ++generation;
+  const requestedView = view.value;
+  let fictional = false;
   status.textContent = 'Opening calendar…';
   try {
     const settings = await api('settings');
     if (token !== generation) return;
     if (!renew(settings, requestedAt)) return;
+    fictional = !!settings.fictional;
     let zoneWarning = '';
     try {
       today = new Date().toLocaleDateString('sv-SE', {timeZone:settings.timezone});
@@ -185,11 +188,16 @@ async function load(date) {
     status.textContent = '';
   } catch (error) {
     if (token !== generation) return;
-    if (error.status === 422 && displayed?.fictional) {
-      focus = displayed.focus;
-      view.value = displayed.view;
-      status.textContent = 'Unsupported calendar. Showing the previous schedule. ';
-      status.append(button('Retry', () => load(focus)));
+    if (error.status === 422 && fictional) {
+      if (displayed?.fictional) {
+        focus = displayed.focus;
+        view.value = displayed.view;
+        status.textContent = 'Unsupported calendar. Showing the previous schedule. ';
+      } else {
+        clearCalendar({});
+        status.textContent = 'Unsupported calendar. Schedule unavailable. ';
+      }
+      status.append(button('Retry', () => { view.value = requestedView; load(date); }));
       return;
     }
     lockCalendar(true);

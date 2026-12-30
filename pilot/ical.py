@@ -207,7 +207,12 @@ class Resource:
             for e in self.calendar.walk("VEVENT")
             if "RECURRENCE-ID" in e
         }
-        exact = None
+        ranges = sorted(
+            (key, component)
+            for key, component in overrides.items()
+            if str(component["RECURRENCE-ID"].params.get("RANGE", "")).upper()
+            == "THISANDFUTURE"
+        )
         master = self.master
         dates = master.get("RDATE", [])
         periods = {
@@ -216,17 +221,10 @@ class Resource:
             for item in group.dts
             if isinstance(item.dt, tuple)
         }
-        if (
-            "RRULE" in master
-            and "DTEND" in master
-            and isinstance(master.start, datetime)
-            and master.start.tzinfo
-        ):
-            exact = master.end.astimezone(UTC) - master.start.astimezone(UTC)
         # Include starts whose elapsed duration extends past the nominal local end.
         lower = (
             start - timedelta(days=1)
-            if (exact or self.nominal) and first > date.min
+            if (self.series or self.nominal) and first > date.min
             else start
         )
         for e in recurring_ical_events.of(self.calendar).between(lower, end):
@@ -234,7 +232,13 @@ class Resource:
                 continue
             original = e.get("RECURRENCE-ID")
             finish = e.end
-            template = overrides.get(original.dt, master) if original else master
+            template = master
+            if original:
+                for slot, override in ranges:
+                    if slot > original.dt:
+                        break
+                    template = override
+                template = overrides.get(original.dt, template)
             if (
                 id(template) in self.nominal
                 and isinstance(e.start, datetime)
@@ -247,13 +251,14 @@ class Resource:
                     self.zone
                 )
             elif (
-                exact
+                "DTEND" in template
+                and isinstance(template.start, datetime)
+                and template.start.tzinfo
                 and e.start not in periods
-                and original
-                and original.dt not in overrides
                 and isinstance(e.start, datetime)
                 and e.start.tzinfo
             ):
+                exact = template.end.astimezone(UTC) - template.start.astimezone(UTC)
                 finish = (e.start.astimezone(UTC) + exact).astimezone(self.zone)
             # Compare instants for zoned events. Floating times and dates use the household zone.
             a, b = (

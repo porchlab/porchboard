@@ -141,6 +141,15 @@ def test_mapped_dates_in_editor(page):
         del app.extensions["fixture_resources"]["dense"]
         page.get_by_role("button", name="Retry").click()
         expect(page.locator("#status")).to_be_empty()
+        expect(page.locator("h1")).to_contain_text("April")
+        app.extensions["fixture_resources"]["dense"] = fixture("weekly").replace(
+            b"WEEKLY;COUNT=6", b"HOURLY"
+        )
+        page.reload()
+        expect(page.locator("#status")).to_contain_text("Schedule unavailable")
+        del app.extensions["fixture_resources"]["dense"]
+        page.get_by_role("button", name="Retry").click()
+        expect(page.locator("h1")).to_contain_text("March")
 
 
 def test_duration_parts():
@@ -167,3 +176,32 @@ def test_duration_parts():
     (slot,) = read(extra).between(date(2026, 3, 2), date(2026, 3, 3))
     assert slot["end"] == "2026-03-02T12:00:00"
     assert read(fixture("alarm").replace(b"Mill visit", b"First\\nSecond")).reason
+
+
+def test_rdate_and_range_overrides():
+    base = fixture("weekly").split(b"EXDATE")[0]
+    extra = (
+        base.replace(
+            b"RRULE:FREQ=WEEKLY;COUNT=6", b"RDATE;TZID=America/New_York:20260308T003000"
+        )
+        .replace(b"T090000", b"T003000")
+        .replace(b"T100000", b"T033000")
+    )
+    (row,) = read(extra + b"END:VEVENT\nEND:VCALENDAR\n").between(
+        date(2026, 3, 8), date(2026, 3, 9)
+    )
+    assert row["end"] == "2026-03-08T04:30:00"
+    for duration in [b"DURATION:PT2H", b"DTEND;TZID=America/New_York:20260308T110000"]:
+        override = (
+            b"""END:VEVENT
+BEGIN:VEVENT
+UID:garden@example.invalid
+DTSTAMP:20260101T000000Z
+RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20260308T090000
+DTSTART;TZID=America/New_York:20260308T090000
+"""
+            + duration
+            + b"\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+        (row,) = read(base + override).between(date(2026, 3, 15), date(2026, 3, 16))
+        assert row["end"] == "2026-03-15T11:00:00"
