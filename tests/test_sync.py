@@ -1579,3 +1579,66 @@ def test_failed_redirect_and_later_revocation(tmp_path, monkeypatch, stage, time
     denied = True
     result = client.get(SCHEDULE).json
     assert result["reconnect"] and not result["events"]
+
+
+@pytest.mark.parametrize("removed", ["403", "404", "410", "event"])
+def test_sharing_conflict_retains_lookup_before_revocation(
+    tmp_path, monkeypatch, removed
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from fake_dav import multi
+
+    from pilot import caldav
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    manager = login(app, owner)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    state = manager.get(ENDPOINT).json
+    blue = next(c["id"] for c in state["shared"] if c["label"] == "School")
+    waiting, release = Event(), Event()
+
+    def wrapped(url, method, *args):
+        if release.is_set():
+            if removed == "403" and url.endswith("/root/"):
+                return (
+                    403,
+                    {},
+                    b'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>/resolved/</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>',
+                )
+            if url.endswith("/home/"):
+                path, code = (
+                    ("/home/green/one.ics", "410")
+                    if removed == "event"
+                    else ("/resolved/", removed)
+                )
+                return multi(
+                    f"<d:response><d:href>{path}</d:href><d:status>HTTP/1.1 {code} Gone</d:status></d:response>"
+                )
+        if url.endswith("/principal/") and not release.is_set():
+            return 301, {"location": "/resolved/"}, b""
+        if url.endswith("/resolved/"):
+            waiting.set()
+            assert release.wait(5)
+            raise TimeoutError()
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(client.get, SCHEDULE)
+        assert waiting.wait(5)
+        assert (
+            manager.delete(
+                ENDPOINT + "/" + blue, json=dict(revision=state["revision"])
+            ).status_code
+            == 200
+        )
+        release.set()
+        assert pending.result().status_code == 409
+    result = client.get(SCHEDULE).json
+    if removed == "event":
+        assert len(result["events"]) == 2 and result["calendars"][0]["stale"]
+    else:
+        assert result["reconnect"] and not result["events"]

@@ -78,6 +78,19 @@ def lookup_records(client, row, current):
     return paths, latest
 
 
+def persist_lookups(client, row, current):
+    if client.lookup_paths and current["lookup_attempt"] <= row["attempt"]:
+        paths, latest = lookup_records(client, row, current)
+        g.db.execute(
+            "UPDATE provider SET canonical=?,lookups=?,lookup_attempt=?",
+            (
+                client.identity or current["canonical"],
+                json.dumps(paths, sort_keys=True),
+                latest,
+            ),
+        )
+
+
 def denied_lookup(client, row):
     """Check both newly resolved links and still-current stored links under lock."""
     if not client or not client.denied_paths:
@@ -103,30 +116,23 @@ def reconcile_ids(client, identity, found, row):
     def missing_selections():
         # Evaluate under the revision check's writer lock. The provider uses
         # canonical IDs while upgraded households may still use older keys.
-        if denied_lookup(client, row):
-            yield from shares()
-            return
         for selected in g.db.execute("SELECT id,canonical FROM shared"):
             if inaccessible(client, selected["canonical"] or selected["id"], found):
                 yield selected["id"]
 
-    recheck(row["revision"], write=True, observation=(row, missing_selections()))
+    recheck(
+        row["revision"],
+        write=True,
+        observation=(row, missing_selections()),
+        client=client,
+    )
     with g.db:
         # Calendar listing completeness is independent of the verified
         # principal and home links. Merge under the same revision lock.
         current = provider()
         if denied_lookup(client, row):
             raise caldav.Reconnect
-        if client.lookup_paths and current["lookup_attempt"] <= row["attempt"]:
-            paths, latest = lookup_records(client, row, current)
-            g.db.execute(
-                "UPDATE provider SET canonical=?,lookups=?,lookup_attempt=?",
-                (
-                    client.identity or current["canonical"],
-                    json.dumps(paths, sort_keys=True),
-                    latest,
-                ),
-            )
+        persist_lookups(client, row, current)
         selected = {
             r["id"]: r["canonical"]
             for r in g.db.execute("SELECT id,canonical FROM shared")
@@ -251,11 +257,15 @@ def recheck(
         "SELECT role FROM sessions JOIN access USING(label) WHERE sessions.digest=? AND expires>?",
         (g.sid, time.time()),
     ).fetchone()
-    if not user or user["role"] != g.role:
-        abort(401)
-    if revision() != expected or (
-        expected_zone is not None
-        and expected_zone != g.db.execute("SELECT timezone FROM settings").fetchone()[0]
+    invalid = not user or user["role"] != g.role
+    if (
+        invalid
+        or revision() != expected
+        or (
+            expected_zone is not None
+            and expected_zone
+            != g.db.execute("SELECT timezone FROM settings").fetchone()[0]
+        )
     ):
         # Never publish the obsolete result. An unrelated selection may have
         # changed while the provider was confirming an access revocation.
@@ -267,13 +277,17 @@ def recheck(
                 and current["account"] == row["account"]
             ):
                 with g.db:
+                    # Retain same-provider evidence even if a different
+                    # calendar or the requesting session changed mid-flight.
+                    if client:
+                        persist_lookups(client, row, current)
                     for key in shares() if denied_lookup(client, row) else denied:
                         if g.db.execute(
                             "UPDATE shared SET applied=? WHERE id=? AND applied<?",
                             (row["attempt"], key, row["attempt"]),
                         ).rowcount:
                             purge(key)
-        abort(409)
+        abort(401 if invalid else 409)
 
 
 def status(collections=None):

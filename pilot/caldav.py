@@ -541,6 +541,9 @@ class Client:
                     if read_denied:
                         deny_path(urlsplit(url).path)
                     else:
+                        # An exact removal can revoke a lookup URL. Unlike
+                        # a read denial it says nothing about a parent.
+                        self.denied_paths.add(urlsplit(url).path)
                         self.denied.add(key)
                 elif len(links) > 1 or codes - {"200"}:
                     self.incomplete.add(key)
