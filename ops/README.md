@@ -105,15 +105,17 @@ The timer runs at 03:15 host time and catches up after downtime. Check
 `systemctl list-timers porchboard-backup.timer`, the last service exit
 status and the age of the latest successful file daily. Alert on failure or
 age over 26 hours. Verify encrypted snapshots on independent private storage
-and rehearse a restore before upgrades. A failed backup during recovery is
-intentional. Never prune the last known good copy during an incident.
+and rehearse a restore before upgrades. Keep the last known good copy separate during recovery.
 
 The backup service uses a consistent SQLite read and encrypts an allowlist
 of settings, invitation labels and roles, members, provider identity
 fingerprints and shared calendar mappings using
 [Fernet](https://cryptography.io/en/latest/fernet/). A dedicated archive
 directory retains the newest 14 successful snapshots, including manual
-runs. Keep an independent copy of the pre-upgrade archive and matching
+runs. While writes are locked, the same job keeps a separate set of up
+to 14 `porchboard-recovery-*.pbb` snapshots so read-only configuration
+changes are protected without displacing pre-restore copies. Restoring
+either kind always locks writes again. Keep an independent copy of the pre-upgrade archive and matching
 key until rollback is no longer needed. Use a fresh archive directory
 when rotating the backup key. A lost key makes its snapshots unusable.
 If the live store survives, generate a new key and start new backups.
@@ -167,7 +169,11 @@ an unsaved browser draft or of an event already deleted from iCloud.
    only discovery and calendar reads. Other ranges load on demand. Missing
    credentials, no selections, a permission mismatch or an incomplete
    report leave edits locked. Restart privately to fix the connection or
-   selection, then repeat the review. A read-only household may stay locked.
+   selection, then repeat the review. A household that wants to stay
+   read-only can skip enabling writes and keep the lock in place. Confirm
+   all intended calendars and permissions before admitting any members.
+   For extended recovery, restart the backup timer as soon as the restored
+   store is ready.
 5. Restart, repeat both health checks and verify the shared schedule and
    read-only controls. Issue fresh codes only for approved labels, for
    example `pilot_operator pilot.recovery reissue SECOND_LABEL member`.

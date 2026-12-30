@@ -28,7 +28,7 @@ FIELDS = {
     "provider": "account,canonical",
     "shared": "id,canonical,label,edits,member",
 }
-SNAPSHOT = re.compile(r"porchboard-[0-9]{20}-[0-9a-f]{16}\.pbb")
+SNAPSHOT = re.compile(r"(?P<pool>porchboard-(?:recovery-)?)[0-9]{20}-[0-9a-f]{16}\.pbb")
 
 
 def private(path, *, folder=False):
@@ -89,10 +89,11 @@ def backup(data, key, archives):
     path = existing(data)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
-        if db.execute("PRAGMA user_version").fetchone()[0] != len(
-            household.MIGRATIONS
-        ) or household.recovering(db):
-            raise ValueError("Unexpected schema or recovery in progress")
+        if db.execute("PRAGMA user_version").fetchone()[0] != len(household.MIGRATIONS):
+            raise ValueError("Unexpected schema")
+        # Read-only households still need backups, including access revocations.
+        # Their retention pool must never displace a pre-incident snapshot.
+        prefix = "porchboard-recovery-" if household.recovering(db) else "porchboard-"
         rows = {
             name: db.execute(f"SELECT {cols} FROM {name}").fetchall()
             for name, cols in FIELDS.items()
@@ -101,12 +102,16 @@ def backup(data, key, archives):
             raise ValueError("Uninitialized household")
     token = vault.encrypt(json.dumps(dict(version=1, tables=rows)).encode())
     stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S%f")
-    output = archives / f"porchboard-{stamp}-{secrets.token_hex(8)}.pbb"
+    output = archives / f"{prefix}{stamp}-{secrets.token_hex(8)}.pbb"
     publish(output, token)
     # Only prune older snapshots in this household's dedicated directory,
     # after a durable publication. Leave unrelated names and newer files alone.
     older = sorted(
-        p for p in archives.iterdir() if SNAPSHOT.fullmatch(p.name) and p < output
+        p
+        for p in archives.iterdir()
+        if (match := SNAPSHOT.fullmatch(p.name))
+        and match["pool"] == prefix
+        and p < output
     )
     for old in older[:-13]:
         private(old)

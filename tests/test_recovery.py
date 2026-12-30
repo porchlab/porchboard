@@ -273,3 +273,26 @@ def test_two_sessions_across_restart_and_recovery(household_store, browser):
     finally:
         for ctx in contexts:
             ctx.close()
+
+
+def test_recovery_backups_preserve_revocations_and_originals(household_store):
+    server, app, owner, guest, data, key, copies, restored = household_store
+    original = recovery.backup(data, key, copies)
+    recovery.restore(restored, key, original)
+    with closing(household.connect(restored / "household.sqlite")) as db:
+        assert household.revoke(db, "guest")
+    for _ in range(16):
+        latest = recovery.backup(restored, key, copies)
+    assert original.is_file()
+    assert len(list(copies.glob("porchboard-recovery-*.pbb"))) == 14
+    flags = json.loads(Fernet(key.read_bytes()).decrypt(latest.read_bytes()))["tables"]
+    assert flags["access"] == [["owner", "manager"]]
+    for _ in range(15):
+        recovery.backup(data, key, copies)
+    assert len(list(copies.glob("porchboard-recovery-*.pbb"))) == 14
+    clean = restored.with_name("clean")
+    clean.mkdir(mode=0o700)
+    recovery.restore(clean, key, latest)
+    with closing(household.connect(clean / "household.sqlite")) as db:
+        assert household.recovering(db)
+    assert not server.mutations
