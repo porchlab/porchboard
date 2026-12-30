@@ -39,18 +39,22 @@ the checkout. Each of its 51 cases starts as Pending.
 2. Apply the [60-second browser target](../README.md#refresh-across-devices)
    to active receiving browsers. Start at confirmed PorchBoard save or
    CalDAV readability for an Apple-originated change. Record Apple Calendar
-   lag separately. For Apple changes, put the elapsed seconds until the
-   change was independently observed through CalDAV in `caldav_visible_s`
-   if available. Keep the original end-to-end timings. If the whole trip
-   took at most 60 seconds the browser met the bound. Otherwise, for
-   each receiver subtract the observed CalDAV visibility time from its
-   elapsed time. If this difference exceeds 60 seconds, mark **Fail**.
-   For example, a provider read at 10 seconds and a browser change at 80
-   seconds prove a delay of at least 70 seconds. If the difference is
-   60 seconds or less, a late provider observation alone cannot prove a
-   pass. Mark
-   the longer trip **Unverified** unless a known start establishes the
-   result. Use the same stopwatch origin for both readings.
+   lag separately. Use the same stopwatch origin for every observation.
+   For Apple changes, record the **earliest** proof the same change was
+   readable, in `readable_by_s`. Use the minimum of any independent
+   CalDAV read and the first successful automatic observation on **either**
+   receiving browser, even if only one browser has updated and no other
+   provider reading exists. Use the first fresh view for this bound and
+   the final convergence time for each client's elapsed seconds. Do not
+   infer a deletion from a blank, filtered, incomplete or stale view.
+
+   For each active receiver, mark **Fail** if its elapsed time minus this
+   earliest proof exceeds 60 seconds. A phone update or a provider read
+   at 10 seconds and a computer update at 80 seconds prove a delay of at
+   least 70 seconds. A total trip of 60 seconds or less proves a pass.
+   For longer trips with no definite failure, use a known provider start
+   to score the result if available. Otherwise mark **Unverified**.
+   A late observation by itself cannot prove a pass.
    Never copy credentials, provider URLs or response bodies into a sheet.
 3. Use Pass, Fail, Unverified or N/A for browser targets. Reserve N/A for
    local actions and checks outside the online target. Measure wake and
@@ -93,10 +97,10 @@ the checkout. Each of its 51 cases starts as Pending.
   the unselected calendar in Apple Calendar. Confirm the new version via
   a fresh provider read in a separate authorized calendar client, outside
   PorchBoard. Never select the hidden source in the pilot. If confirmation
-  is unavailable, leave the privacy result Pending. Next add an invented marker on the
-  selected writable calendar in Apple Calendar in the same date range.
-  In **each** browser,
-  wait for the marker to appear automatically and check that every
+  is unavailable, leave the privacy result Pending. Next add an invented
+  marker on the selected writable calendar in Apple Calendar in the same
+  date range. In **each** browser wait for the marker to appear
+  automatically and check that every
   selected source has a newer successful sync with no stale or incomplete
   warning. Record the marker's timing and count on a separate copy of P4.
   Only then score P5 and P6. The hidden event must be absent from Agenda,

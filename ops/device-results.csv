@@ -1,4 +1,4 @@
-case,type,operation,source,caldav_visible_s,phone_s,phone_copies,phone_dates_ok,phone_target,computer_s,computer_copies,computer_dates_ok,computer_target,apple_s,apple_copies,apple_dates_ok,result,defect_link,retest
+case,type,operation,source,readable_by_s,phone_s,phone_copies,phone_dates_ok,phone_target,computer_s,computer_copies,computer_dates_ok,computer_target,apple_s,apple_copies,apple_dates_ok,result,defect_link,retest
 TF1,Timed overnight,Create,Phone,,,,,,,,,,,,,Pending,,
 TF2,Timed overnight,Reschedule,Computer,,,,,,,,,,,,,Pending,,
 TF3,Timed overnight,Delete,Apple,,,,,,,,,,,,,Pending,,
