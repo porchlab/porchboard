@@ -442,3 +442,18 @@ def test_unreachable_rule_and_unsafe_edit():
         read(base.replace(b"COUNT=6", b"COUNT=5000")).rewrite(
             "Old", datetime(old, 3, 1, 9), datetime(old, 3, 1, 10)
         )
+
+
+def test_ordinal_filters_and_long_editable_series():
+    base = fixture("weekly").split(b"EXDATE")[0] + b"END:VEVENT\nEND:VCALENDAR\n"
+    mixed = base.replace(b"WEEKLY;COUNT=6", b"MONTHLY;BYDAY=1MO,TU").replace(
+        b"20260301T", b"20260302T"
+    )
+    with pytest.raises(ValueError, match="mixed ordinal"):
+        read(mixed).between(date(2026, 3, 1), date(2026, 4, 1))
+    old = datetime.now().year - 86
+    raw = base.replace(b"COUNT=6", b"COUNT=10000").replace(
+        b"20260301T", f"{old}0301T".encode()
+    )
+    assert b"SUMMARY:New" in read(raw).rewrite("New")
+    assert read(raw.replace(b"COUNT=10000", b"COUNT=4200")).reason

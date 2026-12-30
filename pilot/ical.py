@@ -227,6 +227,8 @@ def check_filters(rule, origin):
     ):
         raise ValueError("Unsupported recurrence filters")
     if weekdays:
+        if len({len(day) > 2 for day in weekdays}) > 1:
+            raise ValueError("Unsupported mixed ordinal weekday filters")
         # Limit ordinal positions to those present in every month.
         pattern = r"(?:[+-]?[1-4])?" if freq in ("MONTHLY", "YEARLY") else ""
         if any(
@@ -360,6 +362,20 @@ def occurrences(master, overrides, lower, stop):
         yield e["RECURRENCE-ID"].dt, e.start, e
 
 
+def validate_series_edit(calendar, zone):
+    """Use the actual expansion path through the next January spillover."""
+    stop = datetime(datetime.now(zone).year + 1, 2, 1, tzinfo=zone)
+    bounded(calendar, stop.date())
+    master = calendar.walk("VEVENT")[0]
+    if master.start.year in (1, 9999):
+        raise ValueError("Unsupported date range")
+    try:
+        for _ in occurrences(master, {}, stop - timedelta(days=62), stop):
+            pass
+    except OverflowError as error:
+        raise ValueError("Unsupported date arithmetic") from error
+
+
 class Resource:
     def __init__(self, raw, source, href, version, timezone):
         self.raw = raw.encode() if isinstance(raw, str) else raw
@@ -417,12 +433,13 @@ class Resource:
             self.reason = "Manage cancellations, scheduling and series exceptions in Apple Calendar."
         else:
             self.reason = unsafe(self.master, self.zone)
-            if (
-                self.series
-                and not self.reason
-                and datetime.now(self.zone).year + 1 - self.master.start.year > 120
-            ):
-                self.reason = "This series starts outside the supported editing range."
+            if self.series and not self.reason:
+                try:
+                    validate_series_edit(self.calendar, self.zone)
+                except ValueError:
+                    self.reason = (
+                        "This series starts outside the supported editing range."
+                    )
 
     def fields(self, e):
         return dict(
@@ -543,25 +560,7 @@ class Resource:
         event.add("DTSTAMP", datetime.now(UTC))
         updated = patch_fields(self.raw, event, keys)
         if self.series:
-            # Leave room for the next year in visible spillover ranges.
-            now = datetime.now(self.zone).date()
-            edited = Calendar.from_ical(updated)
-            bounded(edited, date(now.year + 1, 1, 1))
-            # Check the worst case up to next year's spillover, even if COUNT
-            # is still too large to expire during the current view.
-            master = edited.walk("VEVENT")[0]
-            rule = master["RRULE"]
-            if master.start.year in (1, 9999):
-                raise ValueError("Unsupported date range")
-            if (
-                rule.get("COUNT", [0])[0] > 4096
-                and isinstance(master.start, datetime)
-                and master.start.tzinfo
-                and master.start.tzinfo.utcoffset(None) is None
-            ):
-                weeks = (date(now.year + 1, 1, 1) - master.start.date()).days // 7
-                if weeks // rule.get("INTERVAL", [1])[0] >= 4095:
-                    raise ValueError("Recurrence exceeds expansion budget")
+            validate_series_edit(Calendar.from_ical(updated), self.zone)
         return updated
 
 
