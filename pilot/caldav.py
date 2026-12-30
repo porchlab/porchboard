@@ -287,6 +287,8 @@ class Client:
         self.incomplete = set()
         self.denied = set()
         self.denied_paths = set()
+        self.legacy_account = None
+        self.lookup_paths = set()
         self.partial = False
         self.deadline = time.monotonic() + 11
 
@@ -314,7 +316,11 @@ class Client:
 
     def note_paths(self, root, url):
         for path in missing_read_paths(root, url):
-            if path is None or path == urlsplit(url).path.rstrip("/") + "/":
+            if (
+                path is None
+                or path in self.lookup_paths
+                or path == urlsplit(url).path.rstrip("/") + "/"
+            ):
                 raise Reconnect
             if path:
                 self.denied_paths.add(path)
@@ -355,7 +361,7 @@ class Client:
                 return actual, [error]
         if code == 403 and query_error(data):
             raise Unavailable
-        if code in (403, 410):
+        if code in (403, 404, 410):
             raise Reconnect
         if code != 207:
             raise Unavailable
@@ -379,6 +385,11 @@ class Client:
             raise Unavailable
         href = prop.findtext(D + "href")
         url = target(actual, href)
+        self.lookup_paths.update(
+            urlsplit(p).path.rstrip("/") + "/" for p in (actual, url)
+        )
+        if self.lookup_paths & self.denied_paths:
+            raise Reconnect
         if tag == D + "current-user-principal":
             self.legacy_account = digest(
                 urlsplit(urljoin(actual, href)).path.rstrip("/")
@@ -464,7 +475,10 @@ class Client:
                     self.partial = True
                 elif path is None:
                     missing_read = True
-                elif path == urlsplit(actual).path.rstrip("/") + "/":
+                elif (
+                    path in self.lookup_paths
+                    or path == urlsplit(actual).path.rstrip("/") + "/"
+                ):
                     raise Reconnect
                 else:
                     deny_path(path)

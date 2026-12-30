@@ -1234,3 +1234,39 @@ def test_early_scoped_denial_and_removal(tmp_path, monkeypatch, stage):
         assert all(e["calendar"] == "School" for e in result["events"])
         remove = True
         assert client.get(SCHEDULE).json["reconnect"]
+
+
+@pytest.mark.parametrize("stage", ["root", "principal", "home", "named", "legacy"])
+def test_http_removals_and_principal_diagnostic(tmp_path, monkeypatch, stage):
+    from pilot import caldav
+
+    server, app, _, guest = household_calendar(tmp_path, monkeypatch)
+    client = login(app, guest)
+    assert len(client.get(SCHEDULE).json["events"]) == 4
+    if stage == "legacy":
+        db = household.connect(app.config["DATABASE"])
+        with db:
+            db.execute("UPDATE provider SET canonical=NULL")
+        db.close()
+
+    def wrapped(url, method, *args):
+        if url.endswith("/" + stage + "/"):
+            return 404, {}, b""
+        if url.endswith("/root/"):
+            path = "/home/green/" if stage == "legacy" else server.principal
+            error = f'<d:error xmlns:d="DAV:"><d:need-privileges><d:resource><d:href>{path}</d:href><d:privilege><d:read/></d:privilege></d:resource></d:need-privileges></d:error>'.encode()
+            if stage == "legacy":
+                return 403, {}, error
+            if stage == "named":
+                code, headers, data = server.exchange(url, method, *args)
+                return (
+                    code,
+                    headers,
+                    data.replace(b"</d:response>", error + b"</d:response>"),
+                )
+        return server.exchange(url, method, *args)
+
+    monkeypatch.setattr(caldav, "exchange", wrapped)
+    result = client.get(SCHEDULE).json
+    assert len(result["events"]) == (2 if stage == "legacy" else 0)
+    assert result["attention"]
