@@ -31,6 +31,15 @@ def in_zone(value, zone):
     return local
 
 
+def time_basis(event, key):
+    value = event[key].dt
+    if not isinstance(value, datetime):
+        return "All day"
+    if value.tzinfo is None:
+        return "Floating time"
+    return str(event[key].params.get("TZID") or "UTC")
+
+
 def unsafe(event, zone):
     title = str(event.get("SUMMARY", ""))
     if not title.strip() or len(title) > 180:
@@ -478,6 +487,13 @@ class Resource:
                         "This series starts outside the supported editing range."
                     )
 
+    def time_basis(self):
+        return [
+            time_basis(self.master, key)
+            for key in ("DTSTART", "DTEND")
+            if key in self.master
+        ]
+
     def recurrence_summary(self):
         if not self.series:
             return ""
@@ -593,6 +609,7 @@ class Resource:
                 uid=self.uid,
                 series=self.series,
                 recurrence=self.recurrence_summary(),
+                time_basis=self.time_basis(),
                 recurrence_id=slot.isoformat() if self.series else None,
                 reason=self.reason,
                 editor=None if self.reason else self.fields(self.master),

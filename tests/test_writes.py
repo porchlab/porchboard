@@ -925,3 +925,42 @@ def test_ambiguous_weekly_create_changed_to_floating(tmp_path, monkeypatch):
         and result.json["current"]["time_basis"] == ["Floating time"] * 2
     )
     assert len(server.mutations) == 1
+
+
+def test_browser_compares_floating_to_zoned_series(tmp_path, monkeypatch, page):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from conftest import serve
+    from playwright.sync_api import expect
+
+    from pilot.ical import new_event
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    manager = login(app, owner)
+    zone = "America/New_York"
+    assert manager.put("/api/settings", json=dict(timezone=zone)).status_code == 200
+
+    def weekly(tz):
+        return new_event(
+            "two",
+            "Workshop",
+            datetime(2026, 3, 30, 10, tzinfo=tz),
+            datetime(2026, 3, 30, 11, tzinfo=tz),
+            True,
+        )
+
+    server.files["green"]["two.ics"] = '"1"', weekly(None)
+    with serve(app) as url:
+        page.clock.set_fixed_time("2026-03-30T12:00:00Z")
+        page.goto(url)
+        page.get_by_label("Household access code").fill(guest)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator(".event").filter(has_text="Workshop").first.click()
+        server.files["green"]["two.ics"] = '"2"', weekly(ZoneInfo(zone))
+        page.locator("dialog .primary").click()
+        expect(page.locator("#comparison")).to_contain_text("Saved as America/New_York")
+        expect(page.locator("#scope")).to_contain_text(
+            "Originally saved as Floating time"
+        )
+        assert not server.mutations

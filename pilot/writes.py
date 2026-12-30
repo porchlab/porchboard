@@ -13,16 +13,7 @@ from cryptography.fernet import InvalidToken
 from flask import abort, g, request
 
 from . import caldav, household, sharing, sync
-from .ical import Resource, in_zone, new_event
-
-
-def time_basis(event, key):
-    value = event[key].dt
-    if not isinstance(value, datetime):
-        return "All day"
-    if value.tzinfo is None:
-        return "Floating time"
-    return str(event[key].params.get("TZID") or "UTC")
+from .ical import Resource, in_zone, new_event, time_basis
 
 
 def conflict(current=None):
@@ -35,11 +26,7 @@ def conflict(current=None):
         "current": dict(
             **current.fields(current.master),
             series=current.series,
-            time_basis=[
-                time_basis(current.master, k)
-                for k in ("DTSTART", "DTEND")
-                if k in current.master
-            ],
+            time_basis=current.time_basis(),
             recurrence=current.recurrence_summary(),
             reason=current.reason,
         ),

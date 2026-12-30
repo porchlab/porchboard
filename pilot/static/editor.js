@@ -6,11 +6,17 @@ const fields = form.elements;
 const alert = $('dialog [role=alert]');
 const submit = $('dialog .primary');
 
+function basis(event) {
+  const [start,end] = event.time_basis || [];
+  if (!start || event.all_day) return '';
+  return end && end !== start ? 'Start in '+start+', end in '+end : start;
+}
+
 function describe(event) {
   const stamp = value => event.all_day ? value.slice(0,10) : value.replace(/:00$/, '').replace('T',' ');
   return event.title + ' · ' + stamp(event.start) + ' – ' + stamp(event.end)
     + (event.all_day ? ' · All day' : '') + (event.series ? ' · '+(event.recurrence || 'Series') : '')
-    + (event.time_basis?.length && !event.all_day ? ' · Source time basis '+[...new Set(event.time_basis)].join(' / ') : '')
+    + (basis(event) ? ' · Saved as '+basis(event) : '')
     + (event.reason ? ' · Read-only. '+event.reason : '');
 }
 
@@ -97,6 +103,8 @@ export function eventEditor(api, refresh, verify) {
       }
       lines.push('Visible to the household and anyone with access to this calendar. Times in '+opened.zone+'.');
     }
+    if (item && !active.readOnly && basis(item)) lines.push('Originally saved as '+basis(item)+'.');
+    if (!item && !opened.fictional && !fields.all_day.checked) lines.push('Saving in '+opened.zone+'.');
     if (item?.recurrence) lines.push(item.recurrence+'.');
     if (item?.series && !active.readOnly) {
       lines.push('These are the first event’s dates. Changes affect the entire series, including past events.');
