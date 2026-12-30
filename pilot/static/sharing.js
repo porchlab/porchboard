@@ -38,7 +38,7 @@ export function sharing(api, button, changed) {
       if (duplicate) row.append(' Same name. Rename one in Apple Calendar and list again if unsure.');
       if (calendar.readable) {
         const name = document.createElement('input');
-        name.value = share?.label || calendar.title.slice(0,80-suffix.length)+suffix;
+        name.value = share?.label || Array.from(calendar.title).slice(0,80-suffix.length).join('')+suffix;
         name.maxLength = 80;
         name.required = true;
         const label = document.createElement('label');

@@ -38,6 +38,7 @@ async function requestJSON(path, method, body, session, signal, order) {
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error), {status:response.status});
   if (session === sessionVersion && path === 'settings' && method === 'GET') {
+    if (value.role !== 'manager') hideManager();
     lastVerified = Math.max(lastVerified, order);
     value.order = order;
   }
@@ -102,6 +103,11 @@ function render() {
 }
 
 const clearSharing = sharing(api, button, () => load(focus));
+function hideManager() {
+  $('#manage').hidden = true;
+  $('#manage').open = false;
+  clearSharing();
+}
 let expiryTimer, validUntil, expiresAt, zoneEdited = false, sessionVersion = 0, locked = false;
 $('#zone').elements.timezone.oninput = () => { zoneEdited = $('#zone').elements.timezone.value !== activeZone; };
 function renew(settings, requestedAt) {
@@ -184,10 +190,7 @@ async function load(date) {
     $('#signin').hidden = true;
     $('#account').hidden = !!settings.fictional;
     $('#manage').hidden = settings.role !== 'manager';
-    if ($('#manage').hidden) {
-      $('#manage').open = false;
-      clearSharing();
-    }
+    if ($('#manage').hidden) hideManager();
     $('#role').textContent = settings.role || '';
     if ($('#zone').elements.timezone.value === settings.timezone) zoneEdited = false;
     if (!zoneEdited) $('#zone').elements.timezone.value = settings.timezone;

@@ -102,6 +102,7 @@ def test_transport_boundary(tmp_path, monkeypatch, redirect):
 
 def test_browser_sharing(tmp_path, monkeypatch, page):
     server, app, owner, _ = setup(tmp_path, monkeypatch)
+    server.names["grey"] = "A" * 79 + "🌙"
     with serve(app) as url:
         page.goto(url)
         page.get_by_label("Household access code").fill(owner)
@@ -115,6 +116,11 @@ def test_browser_sharing(tmp_path, monkeypatch, page):
         assert (
             page.evaluate("JSON.stringify([localStorage,sessionStorage])") == "[{},{}]"
         )
+        expect(
+            page.locator("#choices form")
+            .filter(has_text="🌙")
+            .get_by_label("Household display name")
+        ).to_have_value(server.names["grey"])
         row = page.locator("#choices form").filter(has_text="Green")
         row.get_by_label("Household display name").fill("Garden")
         row.get_by_label("Allow household edits").check()
@@ -190,3 +196,32 @@ def test_recover_when_schedule_is_unreachable(tmp_path, monkeypatch, page):
         page.locator("summary").click()
         page.get_by_text("Stop sharing").click()
         expect(page.locator("#providerStatus")).to_contain_text("0 shared")
+
+
+def test_session_change_clears_manager_data_before_schedule(
+    tmp_path, monkeypatch, page
+):
+    _, app, owner, guest = setup(tmp_path, monkeypatch)
+    client = login(app, owner)
+    state = client.post(ENDPOINT, json=LOGIN).json
+    assert share(client, state, "Green", "\ud800").status_code == 400
+    with serve(app) as url:
+        page.goto(url)
+        page.get_by_label("Household access code").fill(owner)
+        page.get_by_text("Sign in", exact=True).click()
+        page.locator("summary").click()
+        page.locator("#discover").click()
+        expect(page.locator("#choices")).to_contain_text("Private")
+        page.locator("#appPassword").fill(PASSWORD)
+        pending = []
+        page.route("**/api/events?*", lambda r: pending.append(r))
+        page.context.request.post(
+            url + "/api/session", data={"code": guest}, headers={"X-PorchBoard": "1"}
+        )
+        with page.expect_request("**/api/events?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#manage")).to_be_hidden()
+        expect(page.locator("#choices")).to_be_empty()
+        expect(page.locator("#appPassword")).to_have_value("")
+        pending.pop().continue_()
+        expect(page.locator("#role")).to_have_text("member")

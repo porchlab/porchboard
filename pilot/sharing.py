@@ -177,6 +177,7 @@ def install(app):
             if (
                 not isinstance(label, str)
                 or not 0 < len(label.strip()) <= 80
+                or re.search(r"[\ud800-\udfff]", label)
                 or type(edits) is not bool
             ):
                 abort(400)
