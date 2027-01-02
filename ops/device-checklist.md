@@ -1,6 +1,6 @@
 # Two-way calendar check
 
-**Status · Awaiting the real-device run.** A simulated provider or browser
+**Status · Real-device checks in progress.** A simulated provider or browser
 viewport cannot supply this evidence. Start with the
 [private installation](README.md) and use the approved pilot release.
 Keep a private copy of the [blank worksheet](device-results.csv) outside
@@ -76,8 +76,11 @@ the checkout. Each of its 51 cases starts as Pending.
   delete in Apple Calendar. Reverse with an Apple Calendar create,
   computer reschedule and phone delete. Cross midnight on the timed event.
 - [ ] **AF / AR** — Repeat both directions for a two-day all-day entry.
-  In PorchBoard the end is the first date after the event. Check for
-  shifted or extra days on each client.
+  For Monday and Tuesday, choose Monday as **Start** and Tuesday as
+  **Last day (included)** in PorchBoard. Reopen the event before moving
+  it and verify the same two dates. Check for shifted or extra days on
+  each client after each save. Record the release for each run. Repeat
+  any earlier tests that used the first excluded date as the end.
 - [ ] **WF / WR** — Repeat both directions with a simple weekly series.
   Edit the whole series before adding exceptions. Check at least three
   occurrences, including one beyond the initial view. Where applicable,
