@@ -498,3 +498,43 @@ def test_focus_after_remote_sharing_and_member_changes(tmp_path, monkeypatch, pa
         tick(page, 20)
         expect(entry).to_have_count(0)
         expect(page.locator("#view")).to_be_focused()
+
+
+def test_all_day_last_day_on_refresh_and_conflict(tmp_path, monkeypatch, page):
+    from datetime import date
+
+    from pilot.ical import new_event
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    with serve(app) as url:
+        signin(page, url, guest)
+
+        def dates(uid, title, last, version):
+            return f'"{version}"', new_event(
+                uid, title, date(2026, 3, 30), date(2026, 4, last)
+            )
+
+        server.files["green"]["two.ics"] = dates("two", "Workshop", 2, 2)
+        server.files["blue"]["drop.ics"] = dates("drop", "Read only", 2, 2)
+        tick(page, 20)
+        end = page.get_by_label("Last day (included)")
+        page.locator("#days .event").filter(has_text="Read only").first.click()
+        expect(end).to_be_disabled()
+        expect(end).to_have_value("2026-04-01")
+        server.files["blue"]["drop.ics"] = dates("drop", "Read only", 3, 3)
+        tick(page, 20)
+        expect(end).to_have_value("2026-04-02")
+        page.locator("#cancel").click()
+        page.locator("#days .event").filter(has_text="Workshop").first.click()
+        expect(end).to_have_value("2026-04-01")
+        end.fill("2026-04-03")
+        page.route("**/api/events?*", lambda r: r.fulfill(status=503, json={}), times=1)
+        tick(page, 20)
+        expect(page.locator("dialog")).to_be_hidden()
+        tick(page, 5)
+        expect(end).to_have_value("2026-04-03")
+        server.files["green"]["two.ics"] = dates("two", "Rescheduled", 3, 3)
+        page.locator("dialog .primary").click()
+        expect(page.locator("#comparison")).to_contain_text("2026-03-30 – 2026-04-02")
+        expect(end).to_have_value("2026-04-03")
+        assert not server.mutations

@@ -234,3 +234,46 @@ def test_slow_today_and_long_calendar(tmp_path, monkeypatch, page):
         pending.pop().continue_()
         expect(page.locator("#days")).to_have_attribute("aria-busy", "false")
         expect(page.locator("#next")).to_be_focused()
+
+
+def test_all_day_inclusive_dates_across_clock_change(tmp_path, monkeypatch, browser):
+    from icalendar import Calendar
+
+    server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
+    page = browser.new_page(
+        viewport={"width": 360, "height": 740}, timezone_id="America/New_York"
+    )
+    page.set_default_timeout(3500)
+    try:
+        with serve(app) as url:
+            enter(page, url, guest)
+            page.locator("#create").click()
+            page.get_by_label("Event title").fill("Art festival")
+            page.get_by_label("All day", exact=True).check()
+            start = page.locator("dialog [name=start]")
+            end = page.get_by_label("Last day (included)")
+            expect(end).to_have_value(start.input_value())
+            start.fill("2026-10-31")
+            end.fill("2026-10-30")
+            page.locator("dialog .primary").click()
+            expect(page.locator("dialog [role=alert]")).to_contain_text("on or after")
+            assert not server.mutations
+            end.fill("2026-11-02")
+            fits(page)
+            page.locator("dialog .primary").click()
+            days = page.locator("#days .event").filter(has_text="Art festival")
+            expect(days).to_have_count(3)
+            days.first.click()
+            expect(start).to_have_value("2026-10-31")
+            expect(end).to_have_value("2026-11-02")
+            page.get_by_label("Event title").fill("Craft festival")
+            page.locator("dialog .primary").click()
+            expect(
+                page.locator("#days .event").filter(has_text="Craft festival")
+            ).to_have_count(3)
+            _, key, filename, *_ = server.mutations[-1]
+            event = Calendar.from_ical(server.files[key][filename][1]).walk("VEVENT")[0]
+            assert event.start.isoformat() == "2026-10-31"
+            assert event.end.isoformat() == "2026-11-03"
+    finally:
+        page.close()

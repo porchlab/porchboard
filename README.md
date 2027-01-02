@@ -116,7 +116,8 @@ Device navigation and filters stay in browser memory.
 `pilot/ical.py` reads one CalDAV resource at a time. Pass the original bytes,
 source, resource identity, version and household zone to `Resource`. Its
 `between(first, stop)` returns occurrences overlapping a half-open range of up
-to 62 dates. All-day ends are exclusive. Floating times follow the household.
+to 62 dates. The API and iCalendar use exclusive all-day ends. The picker
+shows the last included day. Floating times follow the household.
 Series edits use the original master dates in `editor`, never the displayed
 occurrence dates. The adapter preserves unsupported properties when rewriting
 the title or interval of a simple event or weekly master. Invitations, series
@@ -217,8 +218,10 @@ and check its household label and member mapping. Everyone in the household
 and anyone with access to that calendar can see the result. The manager's
 member mapping is local to PorchBoard. Changing it sends no invitation.
 
-Enter times in the displayed household zone. For an all-day event, enter
-the first day after the event as the end. **Repeat weekly** creates a weekly
+Enter times in the displayed household zone. For an all-day event, choose
+the first day and **Last day (included)**. Monday through Wednesday covers
+three days. For one day, choose the same date in both fields.
+**Repeat weekly** creates a weekly
 series. Editing an occurrence opens the series master. Saving or deleting
 affects the whole series, including past dates. Use Apple Calendar for
 individual exceptions, invitations, calendar moves and other view-only items.
