@@ -111,6 +111,8 @@ def test_browser_sharing(tmp_path, monkeypatch, page):
         page.get_by_label("Household access code").fill(owner)
         page.get_by_text("Sign in", exact=True).click()
         page.locator("summary").click()
+        # Discovery makes the panel inert until the initial account check finishes.
+        expect(page.locator("#connectButton")).to_be_enabled()
         page.locator("#appleId").fill(ACCOUNT)
         page.locator("#appPassword").fill(PASSWORD)
         page.locator("#connectButton").click()
