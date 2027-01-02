@@ -439,6 +439,15 @@ def test_cached_data_stays_hidden_during_verification(tmp_path, monkeypatch, pag
         expect(page.locator("#view")).to_be_focused()
 
 
+def recover_after_outage(page):
+    # Keep interception stable through the immediate settings recheck.
+    page.route("**/api/events?*", lambda r: r.fulfill(status=503, json={}))
+    tick(page, 20)
+    page.unroute("**/api/events?*")
+    expect(page.locator("dialog")).to_be_hidden()
+    tick(page, 5)
+
+
 def test_remote_reconnect_and_all_day_recovery(tmp_path, monkeypatch, page):
     server, app, owner, guest = household_calendar(tmp_path, monkeypatch)
     with serve(app) as url:
@@ -453,10 +462,7 @@ def test_remote_reconnect_and_all_day_recovery(tmp_path, monkeypatch, page):
         page.locator("#create").click()
         all_day = page.locator("dialog [name=all_day]")
         all_day.check()
-        page.route("**/api/events?*", lambda r: r.fulfill(status=503, json={}), times=1)
-        tick(page, 20)
-        expect(page.locator("dialog")).to_be_hidden()
-        tick(page, 5)
+        recover_after_outage(page)
         expect(all_day).to_be_checked()
         all_day.uncheck()
         expect(page.locator("dialog [name=end]")).to_have_value("2026-03-30T10:00")
@@ -528,10 +534,7 @@ def test_all_day_last_day_on_refresh_and_conflict(tmp_path, monkeypatch, page):
         page.locator("#days .event").filter(has_text="Workshop").first.click()
         expect(end).to_have_value("2026-04-01")
         end.fill("2026-04-03")
-        page.route("**/api/events?*", lambda r: r.fulfill(status=503, json={}), times=1)
-        tick(page, 20)
-        expect(page.locator("dialog")).to_be_hidden()
-        tick(page, 5)
+        recover_after_outage(page)
         expect(end).to_have_value("2026-04-03")
         server.files["green"]["two.ics"] = dates("two", "Rescheduled", 3, 3)
         page.locator("dialog .primary").click()
