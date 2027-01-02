@@ -1,6 +1,6 @@
 import {eventEditor} from './editor.js';
 import {sharing} from './sharing.js';
-import {focusCalendar, setupSchedule, showAppointment, showDate} from './schedule.js';
+import {add, day, focusCalendar, setupSchedule, showAppointment, showDate} from './schedule.js';
 
 setupSchedule();
 
@@ -87,9 +87,6 @@ export function button(label, action, style = '') {
   return b;
 }
 
-// UTC here is just arithmetic on ISO calendar dates. Instants use household time.
-const day = iso => new Date(iso + 'T00:00:00Z');
-const add = (iso, n) => new Date(+day(iso) + 86400000*n).toISOString().slice(0,10);
 const format = (iso, options) => day(iso).toLocaleDateString('en-US', {timeZone:'UTC', ...options});
 let activeZone, focus, today, members, events, generation = 0;
 const view = $('#view');

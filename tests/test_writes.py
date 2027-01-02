@@ -271,11 +271,14 @@ def test_connected_editor(tmp_path, monkeypatch, page):
         title.fill("Picnic")
         page.get_by_label("All day", exact=True).check()
         page.get_by_label("Repeat weekly").check()
-        expect(page.locator("dialog input[name=end]")).to_have_value("2026-03-31")
+        expect(page.get_by_label("Last day (included)")).to_have_value("2026-03-30")
         page.locator("dialog .primary").click()
         entry = page.locator(".event").filter(has_text="Picnic").first
         expect(entry).to_be_visible()
+        _, key, filename, *_ = server.mutations[-1]
+        assert b"DTEND;VALUE=DATE:20260331" in server.files[key][filename][1]
         entry.click()
+        expect(page.get_by_label("Last day (included)")).to_have_value("2026-03-30")
         expect(page.locator("#scope")).to_contain_text("entire series")
         title.fill("Lake visit")
         page.get_by_role("button", name="Save entire series").click()
@@ -293,7 +296,10 @@ def test_connected_editor(tmp_path, monkeypatch, page):
         page.on("dialog", decide)
         page.locator("#remove").click()
         expect(page.locator("dialog")).to_be_visible()
-        page.get_by_role("button", name="Delete entire series").click()
+        page.get_by_label("Last day (included)").fill("2026-03-29")
+        with page.expect_request(lambda r: r.method == "DELETE") as deletion:
+            page.get_by_role("button", name="Delete entire series").click()
+        assert {"start", "end", "title"}.isdisjoint(deletion.value.post_data_json)
         expect(page.locator("dialog")).not_to_be_visible()
         expect(entry).not_to_be_visible()
         assert "entire series" in confirmations[0] and "Outdoors" in confirmations[0]

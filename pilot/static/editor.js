@@ -1,4 +1,4 @@
-import {focusCalendar} from './schedule.js';
+import {add, focusCalendar} from './schedule.js';
 
 // Keep the version and destination opened by the user separate from later refreshes.
 const $ = selector => document.querySelector(selector);
@@ -8,6 +8,7 @@ const fields = form.elements;
 const alert = $('dialog [role=alert]');
 alert.tabIndex = -1;
 const submit = $('dialog .primary');
+const allDayHint = 'All day. Choose the same date twice for a one-day event.';
 
 // A software keyboard can shrink just the visual viewport.
 function adjustDialog() {
@@ -30,9 +31,17 @@ function basis(event) {
   return end && end !== start ? 'Start in '+start+', end in '+end : start;
 }
 
+// Calendar data uses an exclusive end. Only the form and its messages
+// use the last included day. Suspended drafts already contain form values.
+function displayDate(event, key) {
+  if (!event.all_day) return event[key].slice(0,19);
+  const date = event[key].slice(0,10);
+  return key === 'end' ? add(date, -1) : date;
+}
+
 function describe(event) {
-  const stamp = value => event.all_day ? value.slice(0,10) : value.replace(/:00$/, '').replace('T',' ');
-  return event.title + ' · ' + stamp(event.start) + ' – ' + stamp(event.end)
+  const stamp = key => displayDate(event, key).replace(/:00$/, '').replace('T',' ');
+  return event.title + ' · ' + stamp('start') + ' – ' + stamp('end')
     + (event.all_day ? ' · All day' : '') + (event.series ? ' · '+(event.recurrence || 'Series') : '')
     + (basis(event) ? ' · Saved as '+basis(event) : '')
     + (event.reason ? ' · Read-only. '+event.reason : '');
@@ -86,7 +95,7 @@ export function eventEditor(api, refresh, verify) {
       fields.all_day.checked = current.all_day;
       for (const key of ['start','end']) {
         fields[key].type = current.all_day ? 'date' : 'datetime-local';
-        fields[key].value = current[key].slice(0,current.all_day ? 10 : 19);
+        fields[key].value = displayDate(current, key);
       }
       alert.textContent = current.reason || 'Reopen this event to edit it.';
       explain();
@@ -111,7 +120,6 @@ export function eventEditor(api, refresh, verify) {
     open(item && {...item,calendar:calendar.label},displayed,[choice],null,person);
     active.opener = saved.context.opener;
     active.submission = submission;
-    active.rounded = saved.context.rounded;
     active.failed = true;
     fields.source.disabled = true;
     fields.title.value = saved.title;
@@ -139,9 +147,10 @@ export function eventEditor(api, refresh, verify) {
   function explain() {
     const {item, opened, choices} = active;
     const lines = [];
+    $('#endLabel').textContent = fields.all_day.checked ? 'Last day (included)' : 'End';
     if (active.copyOnly) {
       $('#scope').textContent = fields.all_day.checked
-        ? 'All day. End is the first day after the event.'
+        ? allDayHint
         : 'Times in '+opened.zone+'.';
       if (item?.recurrence || fields.weekly.checked) $('#scope').textContent += ' '+(item?.recurrence || 'Weekly series')+'.';
       return;
@@ -160,7 +169,7 @@ export function eventEditor(api, refresh, verify) {
     } else if (!item && fields.weekly.checked) {
       lines.push('Repeats every week starting on the selected day.');
     }
-    if (fields.all_day.checked) lines.push('All day. End is the first day after the event.');
+    if (fields.all_day.checked) lines.push(active.readOnly ? 'All day.' : allDayHint);
     $('#scope').textContent = lines.join(' ');
   }
 
@@ -186,7 +195,7 @@ export function eventEditor(api, refresh, verify) {
     for (const key of ['start','end']) {
       const field = fields[key];
       field.type = values?.all_day ? 'date' : 'datetime-local';
-      field.value = values ? values[key].slice(0,values.all_day ? 10 : 19) : opened.focus+(key==='start'?'T09:00':'T10:00');
+      field.value = values ? displayDate(values, key) : opened.focus+(key==='start'?'T09:00':'T10:00');
       field.disabled = readOnly;
     }
     fields.title.disabled = readOnly;
@@ -206,10 +215,7 @@ export function eventEditor(api, refresh, verify) {
     const all = fields.all_day.checked;
     const start = fields.start.value.slice(0,10) || active.opened.focus;
     let end = fields.end.value.slice(0,10) || start;
-    if (all && end <= start) {
-      end = new Date(+new Date(start+'T00:00:00Z')+86400000).toISOString().slice(0,10);
-      active.rounded = end;
-    } else if (!all && end === active.rounded) end = start;
+    if (all && end < start) end = start;
     fields.start.type = fields.end.type = all ? 'date' : 'datetime-local';
     fields.start.value = start + (all ? '' : 'T09:00');
     fields.end.value = end + (all ? '' : 'T10:00');
@@ -227,10 +233,24 @@ export function eventEditor(api, refresh, verify) {
     if (deleting && (!item || opened.fictional || !window.confirm(
       'Delete '+(item.series ? 'the entire series' : 'this event')+' “'+item.title+'” from '+item.calendar+' in iCloud?'))) return;
     const draft = {
-      title:fields.title.value, start:fields.start.value, end:fields.end.value,
-      all_day:fields.all_day.checked, weekly:fields.weekly.checked,
       session:opened.session, revision:opened.revision, timezone:opened.zone, confirm_delete:deleting
     };
+    // Deletion identifies the original item, regardless of unsaved field changes.
+    if (!deleting) Object.assign(draft, {
+      title:fields.title.value, start:fields.start.value, end:fields.end.value,
+      all_day:fields.all_day.checked, weekly:fields.weekly.checked
+    });
+    if (draft.all_day) {
+      if (draft.end < draft.start) {
+        alert.textContent = 'Choose a last day on or after the start date.';
+        return;
+      }
+      if (draft.end.length !== 10 || draft.end >= '9998-12-31') {
+        alert.textContent = 'Choose an earlier last day.';
+        return;
+      }
+      draft.end = add(draft.end, 1);
+    }
     if (item) Object.assign(draft, {source:item.source, uid:item.uid, resource:item.resource, locator:item.locator,
       version:item.version, whole_series:item.series, view_start:opened.start, view_stop:opened.stop});
     else if (!opened.fictional) {
@@ -248,7 +268,7 @@ export function eventEditor(api, refresh, verify) {
       close();
       // A weekly editor shows the master. Return to the opened occurrence
       // when the user kept the first date of the series.
-      const sameSeries = item?.series && draft.start.slice(0,10) === item.editor.start.slice(0,10);
+      const sameSeries = !deleting && item?.series && draft.start.slice(0,10) === item.editor.start.slice(0,10);
       const date = deleting || sameSeries ? item.start.slice(0,10) : draft.start.slice(0,10);
       await refresh(date,
         !item && !opened.fictional ? context.choices.find(c => c.id === draft.source)?.member : undefined,
@@ -260,7 +280,9 @@ export function eventEditor(api, refresh, verify) {
         alert.textContent = error.message === 'Conflict' ? 'Sharing or the time zone changed. Reopen the calendar before saving.' : error.message;
         if (error.current) $('#comparison').textContent = 'Current in iCloud\n'+describe(error.current);
       } else if (error.status === 400) {
-        alert.textContent = 'Check the title and dates. End must follow start. Avoid times during a clock change.';
+        alert.textContent = draft.all_day
+          ? 'Check the title and dates. The last day can be the same as the start.'
+          : 'Check the title and dates. End must follow start. Avoid times during a clock change.';
       } else if (error.status === 403) {
         alert.textContent = 'Editing is unavailable. Check calendar permissions or use Apple Calendar.';
       } else if (error.status === 507) {

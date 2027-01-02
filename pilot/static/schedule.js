@@ -1,3 +1,7 @@
+// UTC here is just arithmetic on ISO calendar dates. Instants use household time.
+export const day = iso => new Date(iso + 'T00:00:00Z');
+export const add = (iso, n) => new Date(+day(iso) + 86400000*n).toISOString().slice(0,10);
+
 // All calendar strings are text, including provider-supplied titles.
 function text(tag, value, style = '') {
   const node = document.createElement(tag);
