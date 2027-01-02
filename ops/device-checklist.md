@@ -36,6 +36,18 @@ the checkout. Each of its 51 cases starts as Pending.
    count per expected occurrence and whether local dates and times match.
    Expect one copy after creation, one in the new slot and zero in the old
    slot after a move, and zero after deletion. Count a spanning event once.
+
+   **Open drafts take priority.** Keep the phone editor open from C2
+   through C3 and N2 through N5. Keep any uncertain computer draft open
+   through reconciliation in N7. Continue timing unobstructed clients.
+   Record draft, connection and conflict messages as they appear. Defer
+   hidden schedule checks on the editing client until after verifying
+   the winner, the retained draft and the response to submission. Then
+   dismiss the draft and check all views and counts. Record time from
+   dismissal separately. Mark obscured automatic timings Unverified,
+   never Pass or Fail from the time spent editing. Repeat the remote
+   change with the receiver unobstructed on a separate row to measure
+   refresh. Preserve the original observations.
 2. Apply the [60-second browser target](../README.md#refresh-across-devices)
    to active receiving browsers. Start at confirmed PorchBoard save or
    CalDAV readability for an Apple-originated change. Record Apple Calendar
@@ -96,7 +108,9 @@ the checkout. Each of its 51 cases starts as Pending.
 - [ ] **P** — Have the authorized owner add an invented read-only item.
   Verify its label, date and absence of mutation controls on both browsers,
   including after reopening and filtering. Confirm it is absent from new
-  event destinations and unchanged in Apple Calendar. Change an item on
+  event destinations and unchanged in Apple Calendar. Reset **Everyone**
+  on both browsers after filtering and verify it stays selected through
+  P4–P6, including each view and the upcoming list. Change an item on
   the unselected calendar in Apple Calendar. Confirm the new version via
   a fresh provider read in a separate authorized calendar client, outside
   PorchBoard. Never select the hidden source in the pilot. If confirmation
