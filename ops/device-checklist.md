@@ -73,8 +73,13 @@ the checkout. Each of its 51 cases starts as Pending.
    recovery separately from the moment the client is active and online.
    Record delays even for failed rows. Use a timeout marker if a client
    never converges. For multi-item cases use one copy of the row per
-   item, keeping only anonymous suffixes. Record no-change checks by
-   confirming the unchanged count and dates on every client.
+   item, keeping only anonymous suffixes. Time automatic convergence
+   only for items in the visible range at the start. For occurrences
+   outside that range, navigate after timing and check counts and dates
+   only. Mark those timing targets N/A. To time a distant occurrence,
+   repeat the change with its range already visible on a separate row.
+   For no-change checks, confirm the original counts and dates on
+   every client.
 4. Mark a case Pass only after all applicable checks pass. Record Fail
    for wrong content, permissions, a missed target or missing safeguards.
    Mark unrun or inconclusive cases Pending and state what is missing.
