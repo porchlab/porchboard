@@ -296,7 +296,10 @@ def test_connected_editor(tmp_path, monkeypatch, page):
         page.on("dialog", decide)
         page.locator("#remove").click()
         expect(page.locator("dialog")).to_be_visible()
-        page.get_by_role("button", name="Delete entire series").click()
+        page.get_by_label("Last day (included)").fill("2026-03-29")
+        with page.expect_request(lambda r: r.method == "DELETE") as deletion:
+            page.get_by_role("button", name="Delete entire series").click()
+        assert {"start", "end", "title"}.isdisjoint(deletion.value.post_data_json)
         expect(page.locator("dialog")).not_to_be_visible()
         expect(entry).not_to_be_visible()
         assert "entire series" in confirmations[0] and "Outdoors" in confirmations[0]

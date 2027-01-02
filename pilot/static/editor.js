@@ -233,11 +233,14 @@ export function eventEditor(api, refresh, verify) {
     if (deleting && (!item || opened.fictional || !window.confirm(
       'Delete '+(item.series ? 'the entire series' : 'this event')+' “'+item.title+'” from '+item.calendar+' in iCloud?'))) return;
     const draft = {
-      title:fields.title.value, start:fields.start.value, end:fields.end.value,
-      all_day:fields.all_day.checked, weekly:fields.weekly.checked,
       session:opened.session, revision:opened.revision, timezone:opened.zone, confirm_delete:deleting
     };
-    if (draft.all_day && !deleting) {
+    // Deletion identifies the original item, regardless of unsaved field changes.
+    if (!deleting) Object.assign(draft, {
+      title:fields.title.value, start:fields.start.value, end:fields.end.value,
+      all_day:fields.all_day.checked, weekly:fields.weekly.checked
+    });
+    if (draft.all_day) {
       if (draft.end < draft.start) {
         alert.textContent = 'Choose a last day on or after the start date.';
         return;
@@ -265,7 +268,7 @@ export function eventEditor(api, refresh, verify) {
       close();
       // A weekly editor shows the master. Return to the opened occurrence
       // when the user kept the first date of the series.
-      const sameSeries = item?.series && draft.start.slice(0,10) === item.editor.start.slice(0,10);
+      const sameSeries = !deleting && item?.series && draft.start.slice(0,10) === item.editor.start.slice(0,10);
       const date = deleting || sameSeries ? item.start.slice(0,10) : draft.start.slice(0,10);
       await refresh(date,
         !item && !opened.fictional ? context.choices.find(c => c.id === draft.source)?.member : undefined,
